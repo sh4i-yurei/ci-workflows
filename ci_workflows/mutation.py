@@ -8,6 +8,7 @@ from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 from ci_workflows.errors import ConfigurationError
+from ci_workflows.stryker import read_plan
 
 
 def configure(config: Path, sources: list[str]) -> str:
@@ -105,6 +106,7 @@ def checks_verdict(
     shards: Path | None,
     survivors_file: Path | None,
     source_config: Path | None,
+    result_format: str = "mutmut",
 ) -> tuple[int, str] | dict:
     if tests != "success":
         return (1 if tests == "failure" else 2), f"tests job ended {tests}"
@@ -126,12 +128,19 @@ def checks_verdict(
             2,
             f"configuration error: the plan skipped mutation, but the shards ended {mutate}",
         )
-    if None in (plan_file, shards, survivors_file, source_config):
+    stryker = result_format == "stryker"
+    required = (plan_file, shards, survivors_file)
+    if None in (required if stryker else (*required, source_config)):
         return 2, (
-            "configuration error: --plan-file, --shards, --survivors-file and "
+            "configuration error: --plan-file, --shards and --survivors-file "
+            "are required unless mutation was skipped"
+            if stryker
+            else "configuration error: --plan-file, --shards, --survivors-file and "
             "--source-config are required unless mutation was skipped"
         )
-    data = json.loads(plan_file.read_text())
+    data = read_plan(plan_file) if stryker else json.loads(plan_file.read_text())
+    if stryker and not data["shards"]:
+        raise ConfigurationError("the plan has no shards")
     if not data["shards"]:
         if mutate == "skipped":
             return 0, "mutation skipped: the selected functions have no mutants"
