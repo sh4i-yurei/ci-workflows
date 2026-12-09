@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import hashlib
 import io
 import json
 import os
@@ -28,6 +27,7 @@ from ci_workflows.mutation import (
     merge as mutation_merge,
     plan as mutation_plan,
 )
+from ci_workflows import stryker
 from ci_workflows.rules import alert_cases
 from ci_workflows.tailnet import policy_cases
 from ci_workflows.survivors import load_explanations
@@ -528,16 +528,7 @@ def survivor_check(
         data = json.loads(results.read_text())
         for filename, file_result in data["files"].items():
             for mutant in file_result["mutants"]:
-                location = mutant["location"]
-                start, end = location["start"], location["end"]
-                replacement = hashlib.sha256(
-                    mutant["replacement"].encode()
-                ).hexdigest()[:16]
-                name = (
-                    f"{filename}#{mutant['mutatorName']}@"
-                    f"{start['line']}:{start['column']}-{end['line']}:{end['column']}"
-                    f"~{replacement}"
-                )
+                name = stryker.mutant_key(filename, mutant)
                 if name in statuses:
                     raise ConfigurationError(f"duplicate Stryker survivor key: {name}")
                 statuses[name] = mutant["status"]
@@ -711,7 +702,16 @@ def main(argv: list[str] | None = None) -> int:
     config_parser = commands.add_parser("mutation-config")
     config_parser.add_argument("--config", type=Path, required=True)
     config_parser.add_argument("--source", action="append", required=True)
+    stryker_plan_parser = commands.add_parser("stryker-plan")
+    stryker_plan_parser.add_argument("--file", action="append", required=True)
+    stryker_merge_parser = commands.add_parser("stryker-merge")
+    stryker_merge_parser.add_argument("--into", type=Path, required=True)
+    stryker_merge_parser.add_argument("--plan", type=Path, required=True)
+    stryker_merge_parser.add_argument("--shards", type=Path, required=True)
     checks_parser = commands.add_parser("mutation-checks")
+    checks_parser.add_argument(
+        "--format", choices=["mutmut", "stryker"], default="mutmut"
+    )
     job_results = ["success", "failure", "cancelled", "skipped"]
     checks_parser.add_argument("--tests", choices=job_results, required=True)
     checks_parser.add_argument("--plan", choices=job_results, required=True)
@@ -764,6 +764,8 @@ def main(argv: list[str] | None = None) -> int:
             "mutation-plan",
             "mutation-merge",
             "mutation-config",
+            "stryker-plan",
+            "stryker-merge",
             "rehearse",
         }
         else sys.stdout
@@ -791,10 +793,20 @@ def main(argv: list[str] | None = None) -> int:
                 mutation_merge(Path(args.into), [Path(shard) for shard in args.shard])
             )
             return 0
+        elif args.command == "stryker-plan":
+            print(json.dumps(stryker.plan(args.file), separators=(",", ":")))
+            return 0
+        elif args.command == "stryker-merge":
+            print(stryker.merge(args.into, args.plan, args.shards)[0])
+            return 0
         elif args.command == "mutation-config":
             print(mutation_configure(args.config, args.source))
             return 0
         elif args.command == "mutation-checks":
+            if args.format == "stryker" and args.source_config is not None:
+                raise ConfigurationError(
+                    "--source-config applies only to mutmut results"
+                )
             verdict = mutation_checks_verdict(
                 args.tests,
                 args.plan,
@@ -805,9 +817,29 @@ def main(argv: list[str] | None = None) -> int:
                 args.shards,
                 args.survivors_file,
                 args.source_config,
+                result_format=args.format,
             )
             if isinstance(verdict, tuple):
                 code, message = verdict
+            elif args.format == "stryker":
+                with tempfile.TemporaryDirectory() as temporary:
+                    merged = Path(temporary) / "merged.json"
+                    message, planned = stryker.merge(
+                        merged, args.plan_file, args.shards
+                    )
+                    if planned:
+                        code, survivors_message = survivor_check(
+                            merged,
+                            args.survivors_file,
+                            "stryker",
+                            selected_files=planned,
+                        )
+                    else:
+                        code = 0
+                        survivors_message = (
+                            "mutation skipped: the planned files have no mutants"
+                        )
+                    message += "\n" + survivors_message
             else:
                 with tempfile.TemporaryDirectory() as temporary:
                     merged = Path(temporary) / "merged"
