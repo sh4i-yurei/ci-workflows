@@ -470,6 +470,14 @@ def select_functions(
     return sorted(selected), sorted(gaps)
 
 
+def _key_kind(name: str) -> str | None:
+    if "#" in name:
+        return "stryker"
+    if "__mutmut_" in name:
+        return "mutmut"
+    return None
+
+
 def survivor_check(
     results: Path,
     survivors_file: Path,
@@ -540,11 +548,15 @@ def survivor_check(
             return name.startswith(prefixes)
 
     surviving_status = 0 if result_format == "mutmut" else "Survived"
-    all_explanations = load_explanations(
-        survivors_file,
-        duplicate_error="survivor names must be unique non-empty strings",
-        invalid_name_error="survivor names must be unique non-empty strings",
-    )
+    all_explanations = {
+        name: reason
+        for name, reason in load_explanations(
+            survivors_file,
+            duplicate_error="survivor names must be unique non-empty strings",
+            invalid_name_error="survivor names must be unique non-empty strings",
+        ).items()
+        if name.startswith("tailscale:") or _key_kind(name) in (None, result_format)
+    }
     for name, reason in all_explanations.items():
         if not reason:
             return 1, f"blank reason: {name}"

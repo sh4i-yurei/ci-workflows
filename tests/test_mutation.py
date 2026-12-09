@@ -1155,3 +1155,26 @@ def test_checks_rejects_unknown_result(capsys, unknown):
         main(args)
     assert error.value.code == 2
     assert f"argument {unknown}: invalid choice: 'neutral'" in capsys.readouterr().err
+
+
+def test_mutmut_survivors_gate_skips_a_stryker_key(tmp_path):
+    write_meta(tmp_path / "results" / "f.py.meta", {"pkg.f.x__mutmut_1": 0})
+    survivors = tmp_path / ".mutation-survivors.yml"
+    survivors.write_text(
+        "- mutant: pkg.f.x__mutmut_1\n  reason: r\n"
+        "- mutant: src/a.ts#EqualityOperator@1:1-1:2~c10987bd7cf853f6\n  reason: r\n"
+    )
+    result = invoke(
+        "survivors",
+        "--format",
+        "mutmut",
+        "--results",
+        tmp_path / "results",
+        "--survivors-file",
+        survivors,
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (
+        0,
+        "mutation survivors accepted\n",
+        "",
+    )
