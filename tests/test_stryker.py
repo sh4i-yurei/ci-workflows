@@ -403,6 +403,7 @@ def test_merge_refuses_a_plan_that_is_not_a_plan(tmp_path):
     assert not into.exists()
     write_plan(plan, {"files": [], "shards": []})
     result = merge(plan, shards, into)
+    assert result.returncode == 2
     assert result.stderr == "configuration error: the plan has no shards\n"
     assert not into.exists()
 
@@ -857,3 +858,51 @@ def test_checks_default_to_mutmut_results(tmp_path):
         "configuration error: --plan-file, --shards, --survivors-file and "
         "--source-config are required unless mutation was skipped\n"
     )
+
+
+def test_checks_accept_an_explicit_mutmut_format():
+    result = invoke(
+        "mutation-checks", "--format", "mutmut",
+        "--tests", "failure", "--plan", "success", "--mutate", "success",
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (
+        1, "tests job ended failure\n", "",
+    )
+
+
+def test_checks_mutmut_format_requires_source_config(tmp_path):
+    result = invoke(
+        "mutation-checks",
+        "--tests", "success", "--plan", "success", "--mutate", "success",
+        "--plan-file", tmp_path / "plan.json",
+        "--shards", tmp_path / "shards",
+        "--survivors-file", tmp_path / "survivors.yml",
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (
+        2,
+        "configuration error: --plan-file, --shards, --survivors-file and --source-config are required unless mutation was skipped\n",
+        "",
+    )
+
+
+def test_checks_keep_an_explanation_for_an_existing_unplanned_file(tmp_path, monkeypatch):
+    plan, shards = shards_copy(tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "other.ts").write_text("export const y = 2;\n")
+    monkeypatch.chdir(tmp_path)
+    kept = (
+        "- mutant: src/other.ts#EqualityOperator@1:1-1:2~0000000000000000\n"
+        "  reason: explained in an earlier run of another file\n"
+    )
+    result = checks(plan, shards, survivors_file(tmp_path, EXPLAINED + kept))
+    assert (result.returncode, result.stdout, result.stderr) == (
+        0, MERGE_LINE + "mutation survivors accepted\n", "",
+    )
+
+
+def test_merge_creates_two_missing_parent_folders(tmp_path):
+    plan, shards = shards_copy(tmp_path)
+    into = tmp_path / "a" / "b" / "merged.json"
+    result = merge(plan, shards, into)
+    assert result.returncode == 0
+    assert into.is_file()
