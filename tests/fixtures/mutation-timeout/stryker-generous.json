@@ -1,0 +1,225 @@
+{
+ "schemaVersion": "1.0",
+ "files": {
+  "src/lib.js": {
+   "language": "javascript",
+   "mutants": [
+    {
+     "id": "0",
+     "mutatorName": "BlockStatement",
+     "replacement": "{}",
+     "status": "Killed",
+     "testsCompleted": 1,
+     "killedBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 2,
+       "line": 16
+      },
+      "start": {
+       "column": 24,
+       "line": 10
+      }
+     }
+    },
+    {
+     "id": "1",
+     "mutatorName": "ConditionalExpression",
+     "replacement": "true",
+     "status": "Killed",
+     "testsCompleted": 1,
+     "killedBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 12,
+       "line": 11
+      },
+      "start": {
+       "column": 7,
+       "line": 11
+      }
+     }
+    },
+    {
+     "id": "2",
+     "mutatorName": "ConditionalExpression",
+     "replacement": "false",
+     "status": "Killed",
+     "testsCompleted": 1,
+     "killedBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 12,
+       "line": 11
+      },
+      "start": {
+       "column": 7,
+       "line": 11
+      }
+     }
+    },
+    {
+     "id": "3",
+     "mutatorName": "EqualityOperator",
+     "replacement": "n <= 2",
+     "status": "Killed",
+     "testsCompleted": 1,
+     "killedBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 12,
+       "line": 11
+      },
+      "start": {
+       "column": 7,
+       "line": 11
+      }
+     }
+    },
+    {
+     "id": "4",
+     "mutatorName": "EqualityOperator",
+     "replacement": "n >= 2",
+     "status": "Killed",
+     "testsCompleted": 1,
+     "killedBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 12,
+       "line": 11
+      },
+      "start": {
+       "column": 7,
+       "line": 11
+      }
+     }
+    },
+    {
+     "id": "5",
+     "mutatorName": "ConditionalExpression",
+     "replacement": "true",
+     "status": "Killed",
+     "testsCompleted": 1,
+     "killedBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 18,
+       "line": 12
+      },
+      "start": {
+       "column": 7,
+       "line": 12
+      }
+     }
+    },
+    {
+     "id": "6",
+     "mutatorName": "ConditionalExpression",
+     "replacement": "false",
+     "status": "Survived",
+     "testsCompleted": 1,
+     "location": {
+      "end": {
+       "column": 18,
+       "line": 12
+      },
+      "start": {
+       "column": 7,
+       "line": 12
+      }
+     }
+    },
+    {
+     "id": "7",
+     "mutatorName": "ArithmeticOperator",
+     "replacement": "fib(n - 1) - fib(n - 2)",
+     "status": "Killed",
+     "testsCompleted": 1,
+     "killedBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 40,
+       "line": 13
+      },
+      "start": {
+       "column": 17,
+       "line": 13
+      }
+     }
+    },
+    {
+     "id": "8",
+     "mutatorName": "ArithmeticOperator",
+     "replacement": "n + 1",
+     "status": "Killed",
+     "testsCompleted": 1,
+     "killedBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 26,
+       "line": 13
+      },
+      "start": {
+       "column": 21,
+       "line": 13
+      }
+     }
+    },
+    {
+     "id": "9",
+     "mutatorName": "ArithmeticOperator",
+     "replacement": "n + 2",
+     "status": "Killed",
+     "testsCompleted": 1,
+     "killedBy": [
+      "0"
+     ],
+     "location": {
+      "end": {
+       "column": 39,
+       "line": 13
+      },
+      "start": {
+       "column": 34,
+       "line": 13
+      }
+     }
+    },
+    {
+     "id": "10",
+     "mutatorName": "CallExpression",
+     "replacement": ";",
+     "status": "Survived",
+     "testsCompleted": 1,
+     "location": {
+      "end": {
+       "column": 22,
+       "line": 14
+      },
+      "start": {
+       "column": 3,
+       "line": 14
+      }
+     }
+    }
+   ],
+   "source": "export function countTo(n) {\n  let i = 0;\n  while (i < n) {\n    i++;\n  }\n  return i;\n}\n\nconst memo = new Map();\nexport function fib(n) {\n  if (n < 2) return n;\n  if (memo.has(n)) return memo.get(n);\n  const value = fib(n - 1) + fib(n - 2);\n  memo.set(n, value);\n  return value;\n}\n"
+  }
+ }
+}

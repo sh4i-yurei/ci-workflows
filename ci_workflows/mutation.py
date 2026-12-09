@@ -47,6 +47,14 @@ def load_mutmut(error: str):
     return mutate_file_contents, PragmaParseError, get_mutant_name, make_mutant_key
 
 
+def load_mutmut_timeouts(error: str) -> set[int]:
+    """Return the exit codes the pinned mutmut itself labels a timeout."""
+    load_mutmut(error)
+    from mutmut.stats import status_by_exit_code
+
+    return {code for code, label in status_by_exit_code.items() if label == "timeout"}
+
+
 def plan(sources: list[str], selected_functions: list[str], per_shard: int) -> dict:
     mutate_file_contents, PragmaParseError, get_mutant_name, _ = load_mutmut(
         "mutmut 3.8.0 is required for mutation planning"

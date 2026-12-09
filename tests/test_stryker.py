@@ -656,6 +656,23 @@ def test_checks_merge_the_fixture_and_judge_its_survivors(tmp_path):
     assert refused.stdout == MERGE_LINE + UNEXPLAINED
 
 
+def test_checks_fail_an_unexplained_timeout_in_merged_shards(tmp_path):
+    plan, shards = shards_copy(tmp_path)
+    zero = report(shards, 0)
+    for mutants in (f["mutants"] for f in zero["files"].values()):
+        killed = next((m for m in mutants if m["status"] == "Killed"), None)
+        if killed is not None:
+            killed["status"] = "Timeout"
+            break
+    write_report(shards, 0, zero)
+    result = checks(plan, shards, survivors_file(tmp_path, EXPLAINED))
+    assert (result.returncode, result.stdout, result.stderr) == (
+        1,
+        MERGE_LINE + f"unexplained timeout: {FIRST_MATH_KEY}\n",
+        "",
+    )
+
+
 def test_checks_skip_when_no_planned_file_has_a_mutant(tmp_path):
     plan, shards = shards_copy(tmp_path)
     write_plan(plan, {"files": ["src/types.ts"], "shards": [["src/types.ts"]]})

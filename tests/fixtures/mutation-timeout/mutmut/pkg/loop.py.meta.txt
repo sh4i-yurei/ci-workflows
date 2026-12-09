@@ -1,0 +1,30 @@
+{
+    "exit_code_by_key": {
+        "pkg.loop.x_count_to__mutmut_1": 1,
+        "pkg.loop.x_count_to__mutmut_2": 1,
+        "pkg.loop.x_count_to__mutmut_3": 1,
+        "pkg.loop.x_count_to__mutmut_4": -24,
+        "pkg.loop.x_count_to__mutmut_5": -24,
+        "pkg.loop.x_count_to__mutmut_6": 1
+    },
+    "hash_by_function_name": {
+        "x_count_to": "5fa0831b5f9d"
+    },
+    "type_check_error_by_key": {},
+    "durations_by_key": {
+        "pkg.loop.x_count_to__mutmut_1": 0.154554,
+        "pkg.loop.x_count_to__mutmut_2": 0.19029,
+        "pkg.loop.x_count_to__mutmut_3": 0.157581,
+        "pkg.loop.x_count_to__mutmut_4": 4.323448,
+        "pkg.loop.x_count_to__mutmut_6": 0.249771,
+        "pkg.loop.x_count_to__mutmut_5": 4.761009
+    },
+    "estimated_durations_by_key": {
+        "pkg.loop.x_count_to__mutmut_1": 0.000456181001936784,
+        "pkg.loop.x_count_to__mutmut_2": 0.000456181001936784,
+        "pkg.loop.x_count_to__mutmut_3": 0.000456181001936784,
+        "pkg.loop.x_count_to__mutmut_4": 0.000456181001936784,
+        "pkg.loop.x_count_to__mutmut_5": 0.000456181001936784,
+        "pkg.loop.x_count_to__mutmut_6": 0.000456181001936784
+    }
+}

@@ -1307,6 +1307,111 @@ def test_stryker_survivors(tmp_path, mutants, entries, expected):
     )
 
 
+TIMEOUT_FIXTURES = Path(__file__).parent / "fixtures" / "mutation-timeout"
+ACCEPTED = (0, "mutation survivors accepted\n", "")
+LOOP_BLOCK = "src/lib.js#BlockStatement@3:17-5:4~44136fa355b3678a"
+LOOP_UPDATE = "src/lib.js#UpdateOperator@4:5-4:8~ed8688c690933851"
+MEMO_SET = "src/lib.js#CallExpression@14:3-14:22~41b805ea7ac014e2"
+MEMO_HAS = "src/lib.js#ConditionalExpression@12:7-12:18~fcbcf165908dd18a"
+MEMO_HAS_KILLED = "src/lib.js#ConditionalExpression@12:7-12:18~b5bea41b6c623f7c"
+TIMED_OUT_STRYKER = (LOOP_BLOCK, MEMO_SET, MEMO_HAS, LOOP_UPDATE)
+
+
+def timeout_survivors(tmp_path, *names):
+    return explanations(
+        tmp_path,
+        "".join(f"- mutant: {name}\n  reason: Equivalent\n" for name in names)
+        or "[]\n",
+    )
+
+
+def timeout_stryker(tmp_path, report, *names):
+    return invoke(
+        "survivors",
+        "--format",
+        "stryker",
+        "--results",
+        TIMEOUT_FIXTURES / report,
+        "--survivors-file",
+        timeout_survivors(tmp_path, *names),
+    )
+
+
+def test_stryker_timeout_fixture_keys_are_the_gates_keys():
+    import hashlib
+
+    keys = set()
+    document = json.loads((TIMEOUT_FIXTURES / "stryker-tight.json").read_text())
+    for mutant in document["files"]["src/lib.js"]["mutants"]:
+        start, end = mutant["location"]["start"], mutant["location"]["end"]
+        digest = hashlib.sha256(mutant["replacement"].encode()).hexdigest()[:16]
+        keys.add(
+            f"src/lib.js#{mutant['mutatorName']}@{start['line']}:{start['column']}"
+            f"-{end['line']}:{end['column']}~{digest}"
+        )
+    assert {*TIMED_OUT_STRYKER, MEMO_HAS_KILLED} <= keys
+
+
+def test_stryker_unexplained_timeouts_fail(tmp_path):
+    assert timeout_stryker(tmp_path, "stryker-tight.json") == (
+        1,
+        "unexplained timeout: " + ", ".join(TIMED_OUT_STRYKER) + "\n",
+        "",
+    )
+
+
+def test_stryker_explained_timeouts_are_valid(tmp_path):
+    assert (
+        timeout_stryker(tmp_path, "stryker-tight.json", *TIMED_OUT_STRYKER)
+        == ACCEPTED
+    )
+
+
+def test_stryker_one_unexplained_timeout_in_the_middle_is_named(tmp_path):
+    assert timeout_stryker(
+        tmp_path, "stryker-tight.json", MEMO_HAS, LOOP_BLOCK, LOOP_UPDATE
+    ) == (1, f"unexplained timeout: {MEMO_SET}\n", "")
+
+
+def test_stryker_explanations_still_accept_the_run_where_the_mutants_survived(
+    tmp_path,
+):
+    assert (
+        timeout_stryker(tmp_path, "stryker-generous.json", MEMO_SET, MEMO_HAS)
+        == ACCEPTED
+    )
+
+
+def test_stryker_unexplained_survivors_are_reported_before_timeouts(tmp_path):
+    assert timeout_stryker(tmp_path, "stryker-merged.json") == (
+        1,
+        f"unexplained mutant: {MEMO_SET}, {MEMO_HAS}\n",
+        "",
+    )
+
+
+def test_stryker_timeouts_are_reported_once_survivors_are_explained(tmp_path):
+    assert timeout_stryker(tmp_path, "stryker-merged.json", MEMO_SET, MEMO_HAS) == (
+        1,
+        f"unexplained timeout: {LOOP_BLOCK}, {LOOP_UPDATE}\n",
+        "",
+    )
+
+
+def test_stryker_explained_killed_mutant_is_still_stale_beside_timeouts(tmp_path):
+    assert timeout_stryker(
+        tmp_path, "stryker-tight.json", MEMO_HAS_KILLED, *TIMED_OUT_STRYKER
+    ) == (1, f"stale mutant: {MEMO_HAS_KILLED}\n", "")
+
+
+def test_stryker_gate_ignores_the_mutmut_version(tmp_path, monkeypatch):
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "3.9.0")
+    assert (
+        timeout_stryker(tmp_path, "stryker-generous.json", MEMO_SET, MEMO_HAS)
+        == ACCEPTED
+    )
+
+
 def test_stryker_scope_preserves_unchanged_file_explanations(tmp_path):
     assert invoke(
         "survivors",
