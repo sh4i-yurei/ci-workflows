@@ -1535,3 +1535,137 @@ def test_stryker_blank_reason_outside_scope_fails(tmp_path):
         "blank reason: src/old.js#ArithmeticOperator@2:0-2:1~cb23f6635a581786\n",
         "",
     )
+
+
+KEY_S = "src/a.ts#EqualityOperator@1:1-1:2~c10987bd7cf853f6"
+NAME_M = "pkg.f.x__mutmut_1"
+BOTH_MARKERS = "src/a__mutmut_1.js#EqualityOperator@1:1-1:2~abc"
+ACCEPTED = (0, "mutation survivors accepted\n", "")
+
+
+def key_kind_gate(tmp_path, gate, entries):
+    """Run one survivors gate with exactly one surviving mutant of its own kind."""
+    if gate == "stryker":
+        results = tmp_path / "mutation.json"
+        results.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": "1",
+                    "files": {
+                        "src/a.ts": {
+                            "language": "typescript",
+                            "mutants": [
+                                {
+                                    "id": "0",
+                                    "mutatorName": "EqualityOperator",
+                                    "replacement": "!=",
+                                    "status": "Survived",
+                                    "location": {
+                                        "start": {"line": 1, "column": 1},
+                                        "end": {"line": 1, "column": 2},
+                                    },
+                                }
+                            ],
+                        }
+                    },
+                }
+            )
+        )
+    else:
+        results = tmp_path / "results"
+        results.mkdir()
+        (results / "f.py.meta").write_text(
+            json.dumps({"exit_code_by_key": {NAME_M: 0}})
+        )
+    survivors = explanations(
+        tmp_path,
+        "".join(f"- mutant: {name}\n  reason: {reason}\n" for name, reason in entries),
+    )
+    return invoke(
+        "survivors",
+        "--format",
+        gate,
+        "--results",
+        results,
+        "--survivors-file",
+        survivors,
+    )
+
+
+@pytest.mark.parametrize("gate", ["stryker", "mutmut"])
+def test_survivors_gate_skips_the_other_kind_of_key(tmp_path, gate):
+    assert key_kind_gate(tmp_path, gate, [(KEY_S, "r"), (NAME_M, "r")]) == ACCEPTED
+
+
+@pytest.mark.parametrize(
+    ("gate", "own"), [("stryker", KEY_S), ("mutmut", NAME_M)]
+)
+def test_survivors_gate_keeps_a_name_of_neither_kind_stale(tmp_path, gate, own):
+    assert key_kind_gate(tmp_path, gate, [(own, "r"), ("pkg.f.x", "r")]) == (
+        1,
+        "stale mutant: pkg.f.x\n",
+        "",
+    )
+
+
+def test_survivors_mutmut_gate_treats_a_name_with_a_hash_as_a_stryker_key(tmp_path):
+    assert (
+        key_kind_gate(tmp_path, "mutmut", [(NAME_M, "r"), (BOTH_MARKERS, "r")])
+        == ACCEPTED
+    )
+
+
+def test_survivors_stryker_gate_still_judges_a_stryker_key_with_a_mutmut_marker(
+    tmp_path,
+):
+    assert key_kind_gate(tmp_path, "stryker", [(KEY_S, "r"), (BOTH_MARKERS, "r")]) == (
+        1,
+        f"stale mutant: {BOTH_MARKERS}\n",
+        "",
+    )
+
+
+@pytest.mark.parametrize(
+    ("gate", "own"), [("stryker", KEY_S), ("mutmut", NAME_M)]
+)
+def test_survivors_gate_judges_its_own_kind_as_before(tmp_path, gate, own):
+    assert key_kind_gate(tmp_path, gate, [(own, "r")]) == ACCEPTED
+
+
+@pytest.mark.parametrize(
+    ("gate", "other", "survivor"),
+    [("stryker", NAME_M, KEY_S), ("mutmut", KEY_S, NAME_M)],
+)
+def test_survivors_entry_of_the_other_kind_does_not_explain_a_survivor(
+    tmp_path, gate, other, survivor
+):
+    assert key_kind_gate(tmp_path, gate, [(other, "r")]) == (
+        1,
+        f"unexplained mutant: {survivor}\n",
+        "",
+    )
+
+
+@pytest.mark.parametrize("gate", ["stryker", "mutmut"])
+def test_survivors_gate_ignores_tailscale_names_as_before(tmp_path, gate):
+    own = KEY_S if gate == "stryker" else NAME_M
+    other = NAME_M if gate == "stryker" else KEY_S
+    entries = [(own, "r"), (other, "r"), ("tailscale:acl#x__mutmut_1", "r")]
+    assert key_kind_gate(tmp_path, gate, entries) == ACCEPTED
+
+
+@pytest.mark.parametrize("gate", ["stryker", "mutmut"])
+def test_survivors_gate_keeps_a_blank_reason_on_a_tailscale_name(tmp_path, gate):
+    own = KEY_S if gate == "stryker" else NAME_M
+    assert key_kind_gate(
+        tmp_path, gate, [(own, "r"), ("tailscale:acl#x__mutmut_1", "'   '")]
+    ) == (1, "blank reason: tailscale:acl#x__mutmut_1\n", "")
+
+
+@pytest.mark.parametrize(
+    ("gate", "own", "other"), [("stryker", KEY_S, NAME_M), ("mutmut", NAME_M, KEY_S)]
+)
+def test_survivors_gate_skips_a_blank_reason_of_the_other_kind(
+    tmp_path, gate, own, other
+):
+    assert key_kind_gate(tmp_path, gate, [(own, "r"), (other, "'   '")]) == ACCEPTED
