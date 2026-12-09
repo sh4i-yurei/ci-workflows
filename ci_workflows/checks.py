@@ -24,6 +24,7 @@ from ci_workflows.mutation import (
     checks_verdict as mutation_checks_verdict,
     configure as mutation_configure,
     load_mutmut,
+    load_mutmut_timeouts,
     merge as mutation_merge,
     plan as mutation_plan,
 )
@@ -503,6 +504,13 @@ def survivor_check(
             source_modules.update(
                 get_mutant_name(file, "x").rpartition(".")[0] for file in files
             )
+    timeout_statuses: set[int | str] = {"Timeout"}
+    if result_format == "mutmut":
+        timeout_statuses = set(
+            load_mutmut_timeouts(
+                "mutmut 3.8.0 is required for the mutmut survivors gate"
+            )
+        )
     statuses: dict[str, int | str | None] = {}
     if result_format == "mutmut":
         files = (
@@ -588,12 +596,22 @@ def survivor_check(
         if status == surviving_status and in_scope(name)
     }
 
+    timeouts = {
+        name
+        for name, status in statuses.items()
+        if status in timeout_statuses and in_scope(name)
+    }
+
     def still_valid(name: str) -> bool:
         if name in statuses:
-            return statuses[name] == surviving_status or (
-                result_format == "mutmut"
-                and statuses[name] is None
-                and not in_scope(name)
+            return (
+                statuses[name] == surviving_status
+                or statuses[name] in timeout_statuses
+                or (
+                    result_format == "mutmut"
+                    and statuses[name] is None
+                    and not in_scope(name)
+                )
             )
         if source_config is not None and "__mutmut_" in name:
             module = name.partition("__mutmut_")[0].rpartition(".")[0]
@@ -615,6 +633,9 @@ def survivor_check(
     unexplained = sorted(survivors - explanations)
     if unexplained:
         return 1, "unexplained mutant: " + ", ".join(unexplained)
+    unexplained_timeouts = sorted(timeouts - explanations)
+    if unexplained_timeouts:
+        return 1, "unexplained timeout: " + ", ".join(unexplained_timeouts)
     return 0, "mutation survivors accepted"
 
 

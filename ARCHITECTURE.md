@@ -58,6 +58,9 @@ caller repository
 - **One owner per shared file.** `.mutation-survivors.yml` is read only through
   `survivors.py`. Each gate judges only its own kind of key: mutmut names, Stryker keys or
   `tailscale:` keys. A key of another kind is not stale to it.
+- **A timeout is not a kill.** A survivors gate treats a timed-out mutant as not caught by a test, so
+  it needs an explanation like a survivor, and the mutmut gate reads which exit codes mean a timeout
+  from the pinned mutmut.
 - **Mutation evidence must be complete and current.** A mutation result counts only if the run
   finished every mutant and reflects the current code and tests. In a public repository, CI mutates the changed Python functions on every push except to the default branch, in shards whose results the Python workflow's `checks` job merges before judging them; JavaScript mutation runs only locally.
   Locally, mutmut's own cache invalidation reruns every mutant a source or test change affects.

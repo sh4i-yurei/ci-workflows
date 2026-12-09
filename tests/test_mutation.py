@@ -621,6 +621,68 @@ def test_survivors_source_config_checks_version_first(tmp_path, monkeypatch):
     )
 
 
+MUTMUT_VERSION_ERROR = (
+    2,
+    "configuration error: mutmut 3.8.0 is required for the mutmut survivors gate\n",
+    "",
+)
+
+
+def mutmut_timeout_run(tmp_path, results):
+    survivors = tmp_path / "survivors.yml"
+    survivors.write_text("[]\n")
+    result = invoke(
+        "survivors",
+        "--format",
+        "mutmut",
+        "--results",
+        results,
+        "--survivors-file",
+        survivors,
+    )
+    return result.returncode, result.stdout, result.stderr
+
+
+def timeout_results_copy(tmp_path):
+    import shutil
+
+    results = tmp_path / "mutants"
+    shutil.copytree(
+        Path(__file__).parent / "fixtures" / "mutation-timeout" / "mutmut", results
+    )
+    return results
+
+
+def test_mutmut_gate_needs_the_pinned_mutmut(tmp_path, monkeypatch):
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "3.9.0")
+    assert (
+        mutmut_timeout_run(tmp_path, timeout_results_copy(tmp_path))
+        == MUTMUT_VERSION_ERROR
+    )
+
+
+def test_mutmut_gate_reports_a_missing_mutmut_as_a_configuration_error(
+    tmp_path, monkeypatch
+):
+    from importlib.metadata import PackageNotFoundError
+
+    def missing(name):
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr("importlib.metadata.version", missing)
+    assert (
+        mutmut_timeout_run(tmp_path, timeout_results_copy(tmp_path))
+        == MUTMUT_VERSION_ERROR
+    )
+
+
+def test_mutmut_gate_checks_the_version_before_reading_the_results(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "3.9.0")
+    assert mutmut_timeout_run(tmp_path, tmp_path / "none") == MUTMUT_VERSION_ERROR
+
+
 def test_survivors_source_config_checks_version_with_existing_sources(
     tmp_path, monkeypatch
 ):
@@ -1132,6 +1194,50 @@ def test_checks_merges_and_judges_survivors(tmp_path, monkeypatch, case):
     assert (result.returncode, result.stdout, result.stderr) == expected
     assert list(temp.iterdir()) == []
     assert sorted(p.relative_to(source) for p in source.rglob("*")) == before
+
+
+def timed_out_shards(tmp_path, monkeypatch):
+    source, data, shards, survivors, options = checks_project(tmp_path, monkeypatch)
+    write_check_shards(shards, data)
+    names = []
+    for index, group in enumerate(data["shards"]):
+        first = group[0]
+        for meta in (shards / str(index)).rglob("*.meta"):
+            document = json.loads(meta.read_text())
+            if first in document["exit_code_by_key"]:
+                document["exit_code_by_key"][first] = -24
+                meta.write_text(json.dumps(document))
+                names.append(first)
+    assert len(names) == 3
+    temp = tmp_path / "temporary"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    return sorted(names), survivors, options
+
+
+def test_checks_fail_an_unexplained_timeout_in_merged_shards(tmp_path, monkeypatch):
+    names, _, options = timed_out_shards(tmp_path, monkeypatch)
+    result = checks(*options)
+    assert (result.returncode, result.stdout, result.stderr) == (
+        1,
+        "merged 3 shards: 6 mutants with results\nunexplained timeout: "
+        + ", ".join(names)
+        + "\n",
+        "",
+    )
+
+
+def test_checks_accept_explained_timeouts_in_merged_shards(tmp_path, monkeypatch):
+    names, survivors, options = timed_out_shards(tmp_path, monkeypatch)
+    survivors.write_text(
+        "".join(f"- mutant: {name}\n  reason: Equivalent\n" for name in names)
+    )
+    result = checks(*options)
+    assert (result.returncode, result.stdout, result.stderr) == (
+        0,
+        "merged 3 shards: 6 mutants with results\nmutation survivors accepted\n",
+        "",
+    )
 
 
 @pytest.mark.parametrize("missing", ["--tests", "--plan", "--mutate"])

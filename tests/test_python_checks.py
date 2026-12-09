@@ -1,6 +1,7 @@
 import json
 import os
 import io
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -547,6 +548,99 @@ def test_mutmut_survivors(tmp_path, mutants, entries, code, output):
         survivor_list(tmp_path, entries),
     )
     assert (result.returncode, result.stdout, result.stderr) == (code, output, "")
+
+
+TIMEOUT_RESULTS = Path(__file__).parent / "fixtures" / "mutation-timeout" / "mutmut"
+LOOP_FIRST = "pkg.loop.x_count_to__mutmut_4"
+LOOP_SECOND = "pkg.loop.x_count_to__mutmut_5"
+ACCEPTED_RUN = (0, "mutation survivors accepted\n", "")
+
+
+def timeout_results(tmp_path, **codes):
+    results = tmp_path / "mutants"
+    shutil.copytree(TIMEOUT_RESULTS, results)
+    meta = results / "pkg/loop.py.meta"
+    data = json.loads(meta.read_text())
+    data["exit_code_by_key"].update(
+        dict(codes)
+    )
+    meta.write_text(json.dumps(data))
+    return results
+
+
+def timeout_gate(tmp_path, results, *names, extra=()):
+    result = invoke(
+        "survivors",
+        "--format",
+        "mutmut",
+        "--results",
+        results,
+        "--survivors-file",
+        survivor_list(
+            tmp_path,
+            "".join(f"- mutant: {name}\n  reason: Equivalent\n" for name in names)
+            or "[]\n",
+        ),
+        *extra,
+    )
+    return result.returncode, result.stdout, result.stderr
+
+
+def test_mutmut_unexplained_timeouts_fail(tmp_path):
+    results = timeout_results(tmp_path)
+    assert timeout_gate(tmp_path, results) == (
+        1,
+        f"unexplained timeout: {LOOP_FIRST}, {LOOP_SECOND}\n",
+        "",
+    )
+
+
+def test_mutmut_explained_timeouts_are_valid(tmp_path):
+    results = timeout_results(tmp_path)
+    assert timeout_gate(tmp_path, results, LOOP_FIRST, LOOP_SECOND) == ACCEPTED_RUN
+
+
+@pytest.mark.parametrize("code", [36, -24, 24, 152, 255])
+def test_mutmut_every_timeout_code_is_judged(tmp_path, code):
+    results = timeout_results(tmp_path, **{LOOP_SECOND: code})
+    assert timeout_gate(tmp_path, results, LOOP_FIRST) == (
+        1,
+        f"unexplained timeout: {LOOP_SECOND}\n",
+        "",
+    )
+
+
+def other_function_results(tmp_path):
+    return timeout_results(tmp_path, **{"pkg.loop.x_other__mutmut_1": 1})
+
+
+def test_mutmut_timeout_outside_the_selection_is_not_judged(tmp_path):
+    results = other_function_results(tmp_path)
+    assert (
+        timeout_gate(
+            tmp_path, results, extra=("--selected-function", "pkg.loop.x_other")
+        )
+        == ACCEPTED_RUN
+    )
+
+
+def test_mutmut_explained_timeout_outside_the_selection_stays_valid(tmp_path):
+    results = other_function_results(tmp_path)
+    assert (
+        timeout_gate(
+            tmp_path,
+            results,
+            LOOP_FIRST,
+            extra=("--selected-function", "pkg.loop.x_other"),
+        )
+        == ACCEPTED_RUN
+    )
+
+
+@pytest.mark.parametrize("code", [2, 34, 35, 37, -11, -9, 99])
+def test_mutmut_other_detected_outcomes_keep_their_verdict(tmp_path, code):
+    results = timeout_results(tmp_path, **{LOOP_FIRST: 1, LOOP_SECOND: code})
+    assert timeout_gate(tmp_path, results) == ACCEPTED_RUN
 
 
 def test_mutmut_native_result_directory(tmp_path):

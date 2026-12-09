@@ -104,22 +104,22 @@
 - mutant: ci_workflows.checks.x_survivor_check__mutmut_36
   reason: The placeholder method name is removed by rpartition('.') straight after,
     so "X" names the same module as "x".
-- mutant: ci_workflows.checks.x_survivor_check__mutmut_212
+- mutant: ci_workflows.checks.x_survivor_check__mutmut_230
   reason: A mutmut name holds __mutmut_ once, so rpartition and partition cut it at
     the same place.
-- mutant: ci_workflows.checks.x_survivor_check__mutmut_213
+- mutant: ci_workflows.checks.x_survivor_check__mutmut_231
   reason: mutmut's function part holds no dot, so cutting at the last dot gives the
     same module whether or not the __mutmut_ suffix was removed first.
-- mutant: ci_workflows.checks.x_survivor_check__mutmut_214
+- mutant: ci_workflows.checks.x_survivor_check__mutmut_232
   reason: mutmut's function part holds no dot, so cutting at the last dot gives the
     same module whether or not the __mutmut_ suffix was removed first.
-- mutant: ci_workflows.checks.x_survivor_check__mutmut_223
+- mutant: ci_workflows.checks.x_survivor_check__mutmut_241
   reason: A mutmut name holds __mutmut_ once, so rpartition and partition cut it at
     the same place.
-- mutant: ci_workflows.checks.x_survivor_check__mutmut_224
+- mutant: ci_workflows.checks.x_survivor_check__mutmut_242
   reason: mutmut's function part holds no dot, so cutting at the last dot gives the
     same module whether or not the __mutmut_ suffix was removed first.
-- mutant: ci_workflows.checks.x_survivor_check__mutmut_225
+- mutant: ci_workflows.checks.x_survivor_check__mutmut_243
   reason: mutmut's function part holds no dot, so cutting at the last dot gives the
     same module whether or not the __mutmut_ suffix was removed first.
 - mutant: ci_workflows.mutation.x_load_mutmut__mutmut_3
