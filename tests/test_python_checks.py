@@ -560,6 +560,7 @@ def timeout_results(tmp_path, **codes):
     results = tmp_path / "mutants"
     shutil.copytree(TIMEOUT_RESULTS, results)
     meta = results / "pkg/loop.py.meta"
+    (results / "pkg/loop.py.meta.txt").rename(meta)
     data = json.loads(meta.read_text())
     data["exit_code_by_key"].update(
         dict(codes)

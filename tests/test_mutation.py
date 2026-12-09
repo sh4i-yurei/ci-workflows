@@ -650,6 +650,7 @@ def timeout_results_copy(tmp_path):
     shutil.copytree(
         Path(__file__).parent / "fixtures" / "mutation-timeout" / "mutmut", results
     )
+    (results / "pkg/loop.py.meta.txt").rename(results / "pkg/loop.py.meta")
     return results
 
 
@@ -1284,3 +1285,18 @@ def test_mutmut_survivors_gate_skips_a_stryker_key(tmp_path):
         "mutation survivors accepted\n",
         "",
     )
+
+
+def test_the_tests_folder_mutmut_copies_into_every_shard_holds_no_result_files(
+    tmp_path,
+):
+    import shutil
+
+    from ci_workflows.mutation import merge
+
+    shards = []
+    for name in ("one", "two"):
+        shard = tmp_path / name
+        shutil.copytree(Path(__file__).parent, shard / "tests")
+        shards.append(shard)
+    merge(tmp_path / "merged", shards)
