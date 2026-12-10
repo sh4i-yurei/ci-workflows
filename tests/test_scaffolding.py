@@ -1,5 +1,7 @@
 from pathlib import Path
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -7,6 +9,8 @@ import tomllib
 import pytest
 import yaml
 import ci_workflows
+from ci_workflows import rehearsal
+from test_workflow_plumbing import git
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -417,8 +421,8 @@ def test_architecture_documents_local_mutation_and_push_only_ci():
 def test_architecture_assigns_mutation_ownership():
     architecture = (ROOT / "ARCHITECTURE.md").read_text()
     rows = [line for line in architecture.splitlines() if line.startswith("| `")]
-    checks = "| `ci_workflows/checks.py` | The CLI entry point and the code-coverage gates: `changed-lines`, `floor`, `select-functions`, `survivors`, `filter-sources` and `source-paths`; it also parses `rehearse`, `mutation-plan`, `mutation-merge`, `mutation-config`, `mutation-checks`, `stryker-plan` and `stryker-merge`, hands them to their owning modules, and runs the survivors gate on the results `mutation-checks` merges. | Grow another kind of check; a new kind gets its own module, as `rules.py`, `tailnet.py`, `mutation.py` and `stryker.py` did |"
-    mutation = "| `ci_workflows/mutation.py` | Loading mutmut 3.8.0 for every command that needs it, listing a file's mutant names, planning a run's shards (`mutation-plan`), merging shards' results (`mutation-merge`), writing `only_mutate` (`mutation-config`), and judging the merging job's needed jobs before its survivors are checked (`mutation-checks`). | Judge survivors; the survivors gate in `checks.py` does |"
+    checks = "| `ci_workflows/checks.py` | The CLI entry point and the code-coverage gates: `changed-lines`, `floor`, `select-functions`, `survivors`, `filter-sources` and `source-paths`; it also parses `rehearse`, `mutation-plan`, `baseline-plan`, `mutation-merge`, `mutation-config`, `mutation-checks`, `stryker-plan` and `stryker-merge`, hands them to their owning modules, and runs the survivors gate on the results `mutation-checks` merges. | Grow another kind of check; a new kind gets its own module, as `rules.py`, `tailnet.py`, `mutation.py` and `stryker.py` did |"
+    mutation = "| `ci_workflows/mutation.py` | Loading mutmut 3.8.0 for every command that needs it, listing a file's mutant names, planning a run's shards (`mutation-plan`) and a baseline's shards from mutmut function names (`baseline-plan`), merging shards' results (`mutation-merge`), writing `only_mutate` (`mutation-config`), and judging the merging job's needed jobs before its survivors are checked (`mutation-checks`). | Judge survivors; the survivors gate in `checks.py` does |"
     stryker = "| `ci_workflows/stryker.py` | Planning a JavaScript mutation run's shards, one changed file each (`stryker-plan`), and merging the shards' Stryker reports by file, naming each planned file that has no mutants (`stryker-merge`, and the merge `mutation-checks --format stryker` runs). | Run Stryker or judge survivors; the shards run Stryker, and the survivors gate in `checks.py` judges |"
     assert rows[rows.index(checks) + 1] == mutation
     assert rows[rows.index(mutation) + 1] == stryker
@@ -539,3 +543,132 @@ def test_local_mutation_command_uses_ci_selector_and_gate():
     )
     assert "only mutation run" not in instructions
     assert "CI does not mutate" not in instructions
+
+
+WORKFLOWS = ROOT / ".github/workflows"
+
+
+# W1-W3: the baseline workflow is python.yml's mutation jobs at the named commit.
+
+
+def load(name):
+    return yaml.safe_load((WORKFLOWS / name).read_text())
+
+
+def test_w1_baseline_workflow_shape():
+    document = load("python-mutation.yml")
+    inputs = document[True]["workflow_call"]["inputs"]
+    assert list(document[True]) == ["workflow_call"]
+    assert inputs == {
+        "install_command": {"required": True, "type": "string"},
+        "caller_job": {"required": True, "type": "string"},
+        "commit": {"required": True, "type": "string"},
+        "functions": {"required": True, "type": "string"},
+        "system_packages": {"required": False, "type": "string", "default": "[]"},
+    }
+    assert document["permissions"] == {"contents": "read"}
+    assert "concurrency" not in document
+    assert list(document["jobs"]) == ["plan", "mutate", "checks"]
+
+
+def test_w2_baseline_jobs_are_python_mutation_jobs_at_the_commit():
+    python = load("python.yml")["jobs"]
+    expected = {
+        name: json.loads(json.dumps(python[name]))
+        for name in ("plan", "mutate", "checks")
+    }
+    for job in expected.values():
+        for step in job["steps"]:
+            if step.get("name") == "Check out caller":
+                step["with"] = {"ref": "${{ inputs.commit }}"}
+    plan_step = next(
+        step for step in expected["plan"]["steps"] if step.get("id") == "plan"
+    )
+    plan_step["env"] = {
+        "MUTATION_COMMIT": "${{ inputs.commit }}",
+        "MUTATION_FUNCTIONS": "${{ inputs.functions }}",
+    }
+    plan_step["run"] = (
+        "bash .ci-workflows/scripts/workflow-glue.sh plan-python-baseline"
+    )
+    expected["checks"]["needs"] = ["plan", "mutate"]
+    judge = next(
+        step
+        for step in expected["checks"]["steps"]
+        if step.get("name") == "Judge mutation"
+    )
+    del judge["env"]["TESTS_RESULT"]
+    judge["run"] = "bash .ci-workflows/scripts/workflow-glue.sh checks-python-baseline"
+    assert load("python-mutation.yml")["jobs"] == expected
+
+
+def test_w3_this_repository_dispatches_its_own_baseline():
+    document = load("mutation-baseline.yml")
+    assert list(document[True]) == ["workflow_dispatch"]
+    inputs = document[True]["workflow_dispatch"]["inputs"]
+    assert {
+        name: (spec["required"], spec["type"]) for name, spec in inputs.items()
+    } == {
+        "commit": (True, "string"),
+        "functions": (True, "string"),
+    }
+    assert document["permissions"] == {"contents": "read"}
+    assert document["jobs"] == {
+        "baseline": {
+            "uses": "./.github/workflows/python-mutation.yml",
+            "with": {
+                "install_command": "python -m pip install -e '.[test,mutation]'",
+                "caller_job": "baseline",
+                "commit": "${{ inputs.commit }}",
+                "functions": "${{ inputs.functions }}",
+            },
+        }
+    }
+
+
+# R1: the rehearsal skips the reusable file and names the dispatch job as not rehearsed.
+
+
+def test_r1_rehearsal_lists_the_baseline_job_as_not_rehearsed(tmp_path):
+    caller = tmp_path / "caller"
+    shutil.copytree(ROOT / ".github", caller / ".github")
+    git(caller, "init", "-q", "-b", "feature")
+    git(caller, "add", ".")
+    git(
+        caller,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "c",
+    )
+    jobs = rehearsal.plan(caller, ROOT)["jobs"]
+    assert {
+        "workflow": ".github/workflows/mutation-baseline.yml",
+        "job": "baseline",
+        "rehearsed": False,
+        "reason": "python-mutation.yml isn't rehearsed",
+    } in jobs
+    assert not any(job["workflow"].endswith("python-mutation.yml") for job in jobs)
+
+
+# D1: the README documents the workflow under its existing headings.
+
+
+def test_d1_readme_documents_the_baseline_workflow():
+    readme = (ROOT / "README.md").read_text()
+    assert (
+        "| `python-mutation.yml` | Mutation baseline of named Python functions at a named commit, started by hand |"
+        in readme
+    )
+    section = readme.split("## Python mutation\n", 1)[1].split("\n## ", 1)[0]
+    for text in (
+        "`commit` is a full 40-character SHA.",
+        "`functions` is a JSON list of mutmut function names",
+        "`workflow_dispatch`",
+        "uses: sh4i-yurei/ci-workflows/.github/workflows/python-mutation.yml@<sha>",
+        "A private repository runs its baselines locally",
+    ):
+        assert text in section

@@ -1818,3 +1818,216 @@ def test_shard_javascript_refuses_an_overflowing_argument(shard_repo, argument):
 def test_shard_javascript_accepts_an_eighteen_digit_argument(shard_repo):
     # 18 characters, the longest argument allowed, meaning shard 1.
     assert_shard_runs(shard_repo, "000000000000000001", 1)
+
+
+from test_mutation import fixture_project, plan
+
+NAMES_ERROR = "configuration error: --functions-json must be a JSON list of unique function names\n"
+
+
+def outcome(result):
+    return result.returncode, result.stdout, result.stderr
+
+
+# G1-G7: plan-python-baseline checks the checkout and writes the plan and the job outputs.
+
+
+@pytest.fixture
+def baseline_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    fixture_project(repo)
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "add", ".")
+    git(
+        repo,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "first",
+    )
+    first = git(repo, "rev-parse", "HEAD")
+    (repo / "sample/other.py").write_text((repo / "sample/other.py").read_text() + "\n")
+    git(
+        repo,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qam",
+        "second",
+    )
+    output = tmp_path / "github-output"
+    output.write_text("")
+    env = {
+        "GITHUB_OUTPUT": str(output),
+        "MUTATION_COMMIT": git(repo, "rev-parse", "HEAD"),
+        "MUTATION_FUNCTIONS": '["sample.other.x_twice", "sample.x_add"]',
+        # A dispatch on the default branch: plan-python would skip mutation here.
+        "DEFAULT_BRANCH": "main",
+        "PUSHED_REF": "main",
+    }
+    return repo, first, output, env
+
+
+def test_g1_plans_the_named_functions_on_the_default_branch(baseline_repo, monkeypatch):
+    repo, _, output, env = baseline_repo
+    result = run(repo, "plan-python-baseline", extra_env=env)
+    monkeypatch.chdir(repo)
+    expected = plan()
+    data = json.loads(expected.stdout)
+    assert outcome(result) == (
+        0,
+        f"mutation baseline at {env['MUTATION_COMMIT']}: {data['mutants']} mutants in 1 shards\n",
+        "",
+    )
+    assert output.read_text() == "shards=[0]\nskipped=\n"
+    assert (repo / "mutation-plan.json").read_text() == expected.stdout
+
+
+@pytest.mark.parametrize("commit", ["abc123", "A" * 40, "main", "0" * 39 + "g"])
+def test_g2_the_commit_must_be_a_full_sha(baseline_repo, commit):
+    repo, _, output, env = baseline_repo
+    result = run(
+        repo, "plan-python-baseline", extra_env={**env, "MUTATION_COMMIT": commit}
+    )
+    assert outcome(result) == (
+        2,
+        "",
+        f"mutation commit must be a full 40-character commit SHA: {commit}\n",
+    )
+    assert output.read_text() == ""
+    assert not (repo / "mutation-plan.json").exists()
+
+
+def test_g3_the_checkout_must_be_the_commit(baseline_repo):
+    repo, first, output, env = baseline_repo
+    result = run(
+        repo, "plan-python-baseline", extra_env={**env, "MUTATION_COMMIT": first}
+    )
+    assert outcome(result) == (
+        2,
+        "",
+        f"checkout is {env['MUTATION_COMMIT']}, not the mutation commit {first}\n",
+    )
+    assert output.read_text() == ""
+    assert not (repo / "mutation-plan.json").exists()
+
+
+@pytest.mark.parametrize(
+    "functions,stderr",
+    [
+        ("[]", NAMES_ERROR),
+        (
+            '["sample.x_gone"]',
+            "configuration error: selected functions have no mutants: sample.x_gone\n",
+        ),
+    ],
+)
+def test_g4_a_failed_plan_writes_no_outputs(baseline_repo, functions, stderr):
+    repo, _, output, env = baseline_repo
+    result = run(
+        repo, "plan-python-baseline", extra_env={**env, "MUTATION_FUNCTIONS": functions}
+    )
+    assert outcome(result) == (2, "", stderr)
+    assert output.read_text() == ""
+
+
+@pytest.mark.parametrize(
+    "missing", ["GITHUB_OUTPUT", "MUTATION_COMMIT", "MUTATION_FUNCTIONS"]
+)
+def test_g5_each_input_is_required(baseline_repo, missing):
+    repo, _, output, env = baseline_repo
+    del env[missing]
+    result = run(repo, "plan-python-baseline", extra_env=env)
+    assert outcome(result) == (2, "", f"{missing} is not set\n")
+    assert output.read_text() == ""
+    assert not (repo / "mutation-plan.json").exists()
+
+
+# G8-G10: checks-python-baseline passes --baseline instead of a tests result.
+
+
+@pytest.mark.parametrize(
+    "private,expected",
+    [
+        ("true", "--private|"),
+        (
+            "false",
+            "--plan-file|mutation-plan.json|--shards|mutation-shards|--survivors-file|.mutation-survivors.yml|--source-config|pyproject.toml|",
+        ),
+    ],
+)
+@pytest.mark.parametrize("tests_result", [None, "failure"])
+def test_g8_checks_baseline_passes_exact_arguments(
+    mutation_stubs, private, expected, tests_result
+):
+    repo, base, env, log = mutation_stubs
+    results = {
+        "PLAN_RESULT": "success",
+        "MUTATE_RESULT": "success",
+        "REPOSITORY_PRIVATE": private,
+    }
+    if tests_result:
+        results["TESTS_RESULT"] = tests_result
+    result = run(
+        repo, "checks-python-baseline", base_sha=base, extra_env={**env, **results}
+    )
+    assert result.returncode == 0
+    assert log.read_text() == (
+        "python -m|ci_workflows|mutation-checks|--baseline|--plan|success|--mutate|success|"
+        + expected
+        + "\n"
+    )
+
+
+@pytest.mark.parametrize("missing", ["PLAN_RESULT", "MUTATE_RESULT"])
+def test_g9_checks_baseline_requires_plan_and_shard_results(mutation_stubs, missing):
+    repo, base, env, log = mutation_stubs
+    results = {"PLAN_RESULT": "success", "MUTATE_RESULT": "success"}
+    del results[missing]
+    result = run(
+        repo, "checks-python-baseline", base_sha=base, extra_env={**env, **results}
+    )
+    assert outcome(result) == (2, "", f"{missing} is not set\n")
+    assert not log.exists()
+
+
+@pytest.mark.parametrize("code", [1, 2])
+def test_g9_checks_baseline_propagates_exit(mutation_stubs, code):
+    repo, base, env, log = mutation_stubs
+    results = {
+        "PLAN_RESULT": "success",
+        "MUTATE_RESULT": "success",
+        "STUB_EXIT": str(code),
+    }
+    result = run(
+        repo, "checks-python-baseline", base_sha=base, extra_env={**env, **results}
+    )
+    assert result.returncode == code
+    assert log.read_text().startswith(
+        "python -m|ci_workflows|mutation-checks|--baseline|"
+    )
+
+
+def test_g10_checks_baseline_real_private_cli(commits):
+    repo, base = commits
+    result = run(
+        repo,
+        "checks-python-baseline",
+        base_sha=base,
+        extra_env={
+            "PLAN_RESULT": "skipped",
+            "MUTATE_RESULT": "skipped",
+            "REPOSITORY_PRIVATE": "true",
+        },
+    )
+    assert outcome(result) == (
+        2,
+        "configuration error: a private repository runs mutation baselines locally, not on CI\n",
+        "",
+    )

@@ -178,6 +178,32 @@ plan_python() {
   printf 'shards=%s\nskipped=\n' "$shard_numbers" >> "$GITHUB_OUTPUT"
 }
 
+plan_python_baseline() {
+  local required
+  for required in GITHUB_OUTPUT MUTATION_COMMIT MUTATION_FUNCTIONS; do
+    if [[ -z ${!required:-} ]]; then
+      printf '%s is not set\n' "$required" >&2
+      return 2
+    fi
+  done
+  if [[ ! $MUTATION_COMMIT =~ ^[0-9a-f]{40}$ ]]; then
+    printf 'mutation commit must be a full 40-character commit SHA: %s\n' "$MUTATION_COMMIT" >&2
+    return 2
+  fi
+  local head shard_numbers mutants count
+  head=$(git rev-parse HEAD) || return 2
+  if [[ $head != "$MUTATION_COMMIT" ]]; then
+    printf 'checkout is %s, not the mutation commit %s\n' "$head" "$MUTATION_COMMIT" >&2
+    return 2
+  fi
+  "$PYTHON" -m ci_workflows baseline-plan --config pyproject.toml --functions-json "$MUTATION_FUNCTIONS" > mutation-plan.json || return $?
+  shard_numbers=$(jq -c '[range(.shards | length)]' mutation-plan.json) || return $?
+  mutants=$(jq -r '.mutants' mutation-plan.json) || return $?
+  count=$(jq -r '.shards | length' mutation-plan.json) || return $?
+  printf 'mutation baseline at %s: %s mutants in %s shards\n' "$MUTATION_COMMIT" "$mutants" "$count"
+  printf 'shards=%s\nskipped=\n' "$shard_numbers" >> "$GITHUB_OUTPUT"
+}
+
 # Prints a shard argument as the shard number counted from 0, or refuses it.
 # An argument longer than 18 characters is refused before the arithmetic:
 # bash's arithmetic wraps from 2^63, and a wrapped number can be negative.
@@ -252,14 +278,17 @@ shard_python() {
 }
 
 checks_python() {
-  local required
-  for required in TESTS_RESULT PLAN_RESULT MUTATE_RESULT; do
+  local mode=${1:-} required
+  local -a needed=(TESTS_RESULT PLAN_RESULT MUTATE_RESULT) args=(mutation-checks)
+  if [[ $mode == baseline ]]; then needed=(PLAN_RESULT MUTATE_RESULT); fi
+  for required in "${needed[@]}"; do
     if [[ -z ${!required:-} ]]; then
       printf '%s is not set\n' "$required" >&2
       return 2
     fi
   done
-  local -a args=(mutation-checks --tests "$TESTS_RESULT" --plan "$PLAN_RESULT" --mutate "$MUTATE_RESULT")
+  if [[ $mode == baseline ]]; then args+=(--baseline); else args+=(--tests "$TESTS_RESULT"); fi
+  args+=(--plan "$PLAN_RESULT" --mutate "$MUTATE_RESULT")
   if [[ ${REPOSITORY_PRIVATE:-} == true ]]; then
     args+=(--private)
   elif [[ -n ${PLAN_SKIPPED:-} ]]; then
@@ -384,7 +413,9 @@ case $command in
   mutate-python) mutate_python ;;
   plan-python) plan_python ;;
   shard-python) shard_python "$@" ;;
+  plan-python-baseline) plan_python_baseline ;;
   checks-python) checks_python ;;
+  checks-python-baseline) checks_python baseline ;;
   mutate-javascript) mutate_javascript ;;
   plan-javascript) plan_javascript ;;
   shard-javascript) shard_javascript "$@" ;;

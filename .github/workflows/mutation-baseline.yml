@@ -1,0 +1,22 @@
+name: Mutation baseline
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full 40-character SHA of the commit to mutate
+        required: true
+        type: string
+      functions:
+        description: JSON list of mutmut function names, such as ["ci_workflows.checks.x_read_source_paths"]
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  baseline:
+    uses: ./.github/workflows/python-mutation.yml
+    with:
+      install_command: python -m pip install -e '.[test,mutation]'
+      caller_job: baseline
+      commit: ${{ inputs.commit }}
+      functions: ${{ inputs.functions }}

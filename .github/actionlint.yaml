@@ -5,6 +5,9 @@ paths:
   ".github/workflows/python.yml":
     ignore:
       - '^property "workflow_(repository|sha)" is not defined in object type'
+  ".github/workflows/python-mutation.yml":
+    ignore:
+      - '^property "workflow_(repository|sha)" is not defined in object type'
   ".github/workflows/molecule.yml":
     ignore:
       - '^property "workflow_(repository|sha)" is not defined in object type'

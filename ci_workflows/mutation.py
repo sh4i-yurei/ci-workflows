@@ -104,8 +104,58 @@ def plan(sources: list[str], selected_functions: list[str], per_shard: int) -> d
     }
 
 
+def baseline_plan(roots: list[str], functions_json: str, per_shard: int) -> dict:
+    """Plan a mutation baseline of functions named by their mutmut names."""
+    _, _, get_mutant_name, _ = load_mutmut(
+        "mutmut 3.8.0 is required for mutation planning"
+    )
+    try:
+        functions = json.loads(functions_json)
+    except json.JSONDecodeError:
+        functions = None
+    if (
+        not isinstance(functions, list)
+        or not functions
+        or not all(isinstance(name, str) and name for name in functions)
+        or len(set(functions)) != len(functions)
+    ):
+        raise ConfigurationError(
+            "--functions-json must be a JSON list of unique function names"
+        )
+    files_by_module: dict[str, str] = {}
+    for root in roots:
+        root_path = Path(root)
+        files = (
+            [root_path]
+            if root_path.is_file() and root_path.suffix == ".py"
+            else sorted(root_path.rglob("*.py"))
+        )
+        for file in files:
+            files_by_module.setdefault(
+                get_mutant_name(file, "x").rpartition(".")[0], str(file)
+            )
+    sources: list[str] = []
+    for name in functions:
+        module, _, key = name.rpartition(".")
+        if not module or not key.startswith(("x_", "x\u01c1")):
+            raise ConfigurationError(f"not a mutmut function name: {name}")
+        if module not in files_by_module:
+            raise ConfigurationError(
+                f"function is not in a mutation source path: {name}"
+            )
+        if files_by_module[module] not in sources:
+            sources.append(files_by_module[module])
+    result = plan(sources, functions, per_shard)
+    missing = [name for name in functions if name not in result["functions"]]
+    if missing:
+        raise ConfigurationError(
+            "selected functions have no mutants: " + ", ".join(missing)
+        )
+    return result
+
+
 def checks_verdict(
-    tests: str,
+    tests: str | None,
     plan_result: str,
     mutate: str,
     private: bool,
@@ -116,8 +166,13 @@ def checks_verdict(
     source_config: Path | None,
     result_format: str = "mutmut",
 ) -> tuple[int, str] | dict:
-    if tests != "success":
+    if tests is not None and tests != "success":
         return (1 if tests == "failure" else 2), f"tests job ended {tests}"
+    if private and tests is None:
+        return 2, (
+            "configuration error: a private repository runs mutation baselines "
+            "locally, not on CI"
+        )
     if private:
         if plan_result == mutate == "skipped":
             return 0, "mutation skipped in a private repository"
