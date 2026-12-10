@@ -1,6 +1,7 @@
 """WHEN/THEN cases for the mutant core-dump limit."""
 
 import resource
+import site
 import subprocess
 import sys
 from pathlib import Path
@@ -16,7 +17,12 @@ needs_core_limit = pytest.mark.skipif(
 
 
 def run_probe(tmp_path, node, mutant, start):
-    env = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", "HOME": str(tmp_path)}
+    # Keep the user site's packages, such as pytest, now that HOME is a temporary folder.
+    env = {
+        "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "PYTHONUSERBASE": site.getuserbase(),
+    }
     if mutant is not None:
         env["MUTANT_UNDER_TEST"] = mutant
     return subprocess.run(
