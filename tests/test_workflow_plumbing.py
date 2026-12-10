@@ -3,6 +3,7 @@
 import os
 import json
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -15,6 +16,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 GLUE = ROOT / "scripts/workflow-glue.sh"
+STRYKER_SHARDS = ROOT / "tests/fixtures/javascript/stryker-shards"
 
 
 def test_rehearse_script_passes_locked_command(tmp_path):
@@ -1127,3 +1129,692 @@ def test_tailnet_readme_names_caller_identity_permission():
 
     instructions = Path("README.md").read_text()
     assert "caller must grant `id-token: write`" in instructions
+
+
+SKIP_DEFAULT = "push to the default branch main"
+SKIP_NONE = "no JavaScript or TypeScript source changed"
+THREE_FILES = ["src/app.js", "src/other file.ts", "src/z.mjs"]
+THREE_PLAN = {"files": THREE_FILES, "shards": [[name] for name in THREE_FILES]}
+
+# Copied from a real run of Stryker 10.0.0, saved in the slice's
+# proof/stryker-real-run.out. Stryker colours its log even when piped.
+STRYKER_LINES = (
+    "\x1b[32m15:06:11 (1022412) INFO ProjectReader\x1b[39m Found 1 of 8 file(s) to be mutated.\n"
+    "\x1b[32m15:06:12 (1022412) INFO Instrumenter\x1b[39m Instrumented 1 source file(s) with 9 mutant(s)\n"
+    "\x1b[32m15:06:14 (1022412) INFO DryRunExecutor\x1b[39m Initial test run succeeded. "
+    "Ran 1 tests in 1 second (net 1304 ms, overhead 2 ms).\n"
+    "\x1b[32m15:06:17 (1022412) INFO JsonReporter\x1b[39m Your report can be found at: "
+    "file:///work/reports/mutation/mutation.json\n"
+)
+
+MATH_KEY_ONE = "src/math.ts#EqualityOperator@6:7-6:18~1eba0e75e2ba60a9"
+MATH_KEY_TWO = "src/math.ts#EqualityOperator@7:7-7:19~beb4f0c69b5c062a"
+EXPLAINED = (
+    f"- mutant: {MATH_KEY_ONE}\n  reason: the boundary is not observable\n"
+    f"- mutant: {MATH_KEY_TWO}\n  reason: the boundary is not observable\n"
+)
+MERGE_LINE = "merged 3 shards: 14 mutants; no mutants in src/types.ts\n"
+
+
+def write(repo, name, text="export const x = 1;\n"):
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def commit(repo, message):
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", message)
+    return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def js_repo(tmp_path):
+    """A base commit, then a head commit that changes sources and non-sources."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "user.name", "Test")
+    for name in ("src/app.js", "src/old.js", "lib/tool.js", "src/app.py"):
+        write(repo, name)
+    base = commit(repo, "base")
+    output = tmp_path / "github-output"
+    output.write_text("")
+    env = {"MUTATION_SOURCES": '["src"]', "GITHUB_OUTPUT": str(output)}
+    return repo, base, env, output
+
+
+def noise(repo):
+    """Changes that are never a JavaScript source under src."""
+    write(repo, "lib/tool.js", "export const x = 2;\n")
+    write(repo, "src/app.test.js")
+    write(repo, "src/test/helper.ts")
+    write(repo, "src/types.d.ts", "export type T = number;\n")
+    write(repo, "src/app.py", "x = 2\n")
+    write(repo, "README.md", "# readme\n")
+
+
+def three_sources(repo):
+    write(repo, "src/app.js", "export const x = 2;\n")
+    write(repo, "src/other file.ts", "export const y: number = 2;\n")
+    write(repo, "src/z.mjs")
+
+
+def assert_planned(repo, result, output, files, stderr=""):
+    assert (result.returncode, result.stdout, result.stderr) == (
+        0,
+        f"mutation plan: {len(files)} files in {len(files)} shards\n",
+        stderr,
+    )
+    assert json.loads((repo / "mutation-plan.json").read_text()) == {
+        "files": files,
+        "shards": [[name] for name in files],
+    }
+    numbers = json.dumps(list(range(len(files))), separators=(",", ":"))
+    assert output.read_text() == f"shards={numbers}\nskipped=\n"
+
+
+def assert_skipped(repo, result, output, reason):
+    assert (result.returncode, result.stdout, result.stderr) == (
+        0,
+        f"mutation skipped: {reason}\n",
+        "",
+    )
+    assert output.read_text() == f"shards=[]\nskipped={reason}\n"
+    assert not (repo / "mutation-plan.json").exists()
+
+
+# plan-javascript
+
+
+def test_plan_javascript_plans_each_changed_source_as_a_shard(js_repo):
+    repo, base, env, output = js_repo
+    three_sources(repo)
+    noise(repo)
+    commit(repo, "head")
+    result = run(repo, "plan-javascript", base_sha=base, extra_env=env)
+    assert_planned(repo, result, output, THREE_FILES)
+
+
+def test_plan_javascript_default_branch_skips(js_repo):
+    repo, base, env, output = js_repo
+    three_sources(repo)
+    commit(repo, "head")
+    result = run(
+        repo,
+        "plan-javascript",
+        base_sha=base,
+        extra_env={**env, "DEFAULT_BRANCH": "main", "PUSHED_REF": "main"},
+    )
+    assert_skipped(repo, result, output, SKIP_DEFAULT)
+
+
+def test_plan_javascript_no_changed_source_skips(js_repo):
+    repo, base, env, output = js_repo
+    noise(repo)
+    commit(repo, "head")
+    result = run(repo, "plan-javascript", base_sha=base, extra_env=env)
+    assert_skipped(repo, result, output, SKIP_NONE)
+
+
+@pytest.mark.parametrize(
+    "roots,files",
+    [
+        ('["lib"]', ["lib/tool.js"]),
+        (
+            '["src", "lib"]',
+            ["lib/tool.js", "src/app.js", "src/other file.ts", "src/z.mjs"],
+        ),
+    ],
+)
+def test_plan_javascript_follows_mutation_sources(js_repo, roots, files):
+    repo, base, env, output = js_repo
+    three_sources(repo)
+    noise(repo)
+    commit(repo, "head")
+    result = run(
+        repo,
+        "plan-javascript",
+        base_sha=base,
+        extra_env={**env, "MUTATION_SOURCES": roots},
+    )
+    assert_planned(repo, result, output, files)
+
+
+def test_plan_javascript_roots_without_changes_skip(js_repo):
+    repo, base, env, output = js_repo
+    three_sources(repo)
+    commit(repo, "head")
+    result = run(
+        repo,
+        "plan-javascript",
+        base_sha=base,
+        extra_env={**env, "MUTATION_SOURCES": '["web"]'},
+    )
+    assert_skipped(repo, result, output, SKIP_NONE)
+
+
+def test_plan_javascript_leaves_out_a_deleted_source(js_repo):
+    repo, base, env, output = js_repo
+    (repo / "src/old.js").unlink()
+    write(repo, "src/app.js", "export const x = 2;\n")
+    commit(repo, "head")
+    result = run(repo, "plan-javascript", base_sha=base, extra_env=env)
+    assert_planned(repo, result, output, ["src/app.js"])
+
+
+def test_plan_javascript_only_a_deleted_source_skips(js_repo):
+    repo, base, env, output = js_repo
+    (repo / "src/old.js").unlink()
+    commit(repo, "head")
+    result = run(repo, "plan-javascript", base_sha=base, extra_env=env)
+    assert_skipped(repo, result, output, SKIP_NONE)
+
+
+@pytest.mark.parametrize("ref", ["feature", "", "main-fix"])
+def test_plan_javascript_branch_inputs(js_repo, ref):
+    repo, base, env, output = js_repo
+    three_sources(repo)
+    commit(repo, "head")
+    stderr = ""
+    if ref:
+        git(repo, "branch", "-M", ref)
+        git(repo, "update-ref", "refs/remotes/origin/main", base)
+        stderr = f"base {base} is the merge base of HEAD and origin/main\n"
+    result = run(
+        repo,
+        "plan-javascript",
+        base_sha="" if ref else base,
+        extra_env={**env, "DEFAULT_BRANCH": "main", "PUSHED_REF": ref},
+    )
+    assert_planned(repo, result, output, THREE_FILES, stderr=stderr)
+
+
+def test_plan_javascript_failure_does_not_publish_outputs(js_repo):
+    repo, base, env, output = js_repo
+    write(repo, "src/a,b.js")
+    commit(repo, "head")
+    result = run(repo, "plan-javascript", base_sha=base, extra_env=env)
+    assert (result.returncode, result.stdout, result.stderr) == (
+        2,
+        "",
+        "configuration error: Stryker source path contains a comma: src/a,b.js\n",
+    )
+    assert output.read_text() == ""
+
+
+def test_plan_javascript_refuses_a_bad_base(js_repo):
+    repo, base, env, output = js_repo
+    three_sources(repo)
+    commit(repo, "head")
+    missing = "0123456789abcdef0123456789abcdef01234567"
+    result = run(repo, "plan-javascript", base_sha=missing, extra_env=env)
+    # plan-python on f4eb6f2 prints the same first line, then git's own
+    # "fatal: bad revision ''" and exits 128 (proof/bad-base-existing.out).
+    # The case pins what the job relies on: a failure, the glue's own reason
+    # first, and nothing published.
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert result.stderr.startswith(f"base SHA is not an available commit: {missing}\n")
+    assert output.read_text() == ""
+    assert not (repo / "mutation-plan.json").exists()
+
+
+def test_plan_javascript_refuses_empty_mutation_sources(js_repo):
+    repo, base, env, output = js_repo
+    three_sources(repo)
+    commit(repo, "head")
+    result = run(
+        repo,
+        "plan-javascript",
+        base_sha=base,
+        extra_env={**env, "MUTATION_SOURCES": "[]"},
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (
+        2,
+        "",
+        "configuration error: source paths must be a non-empty list\n",
+    )
+    assert output.read_text() == ""
+    assert not (repo / "mutation-plan.json").exists()
+
+
+def test_plan_javascript_requires_github_output(js_repo):
+    repo, base, env, _ = js_repo
+    three_sources(repo)
+    commit(repo, "head")
+    del env["GITHUB_OUTPUT"]
+    result = run(repo, "plan-javascript", base_sha=base, extra_env=env)
+    assert (result.returncode, result.stdout, result.stderr) == (
+        2,
+        "",
+        "GITHUB_OUTPUT is not set\n",
+    )
+    assert not (repo / "mutation-plan.json").exists()
+
+
+# shard-javascript
+
+
+NPX = r"""#!/usr/bin/env bash
+printf 'npx argc=%s %s\n' "$#" "$*" >> "$CALL_LOG"
+if [[ -n ${STUB_TIMES:-} ]]; then date +%s > "$STUB_TIMES"; sleep 2; date +%s >> "$STUB_TIMES"; fi
+printf '%s' "$STUB_LINES"
+if [[ -z ${STUB_NO_REPORT:-} ]]; then
+  mkdir -p reports/mutation
+  printf '{"stub report for":"%s"}\n' "$5" > reports/mutation/mutation.json
+fi
+exit "${STUB_NPX_EXIT:-0}"
+"""
+
+
+@pytest.fixture
+def shard_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "mutation-plan.json").write_text(json.dumps(THREE_PLAN))
+    summary = tmp_path / "summary"
+    summary.write_text("")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    npx = bin_dir / "npx"
+    npx.write_text(NPX)
+    npx.chmod(0o755)
+    log = tmp_path / "calls"
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "CALL_LOG": str(log),
+        "JOB_STARTED": str(int(time.time()) - 30),
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "STUB_LINES": STRYKER_LINES,
+    }
+    return repo, env, log, summary
+
+
+def npx_call(name):
+    return (
+        f"npx argc=7 --no-install stryker run --mutate {name} "
+        "--reporters json,clear-text\n"
+    )
+
+
+def assert_timed_summary(summary, number, count, entries, t0, times, t1):
+    """The summary line, with setup ending and Stryker's time starting at npx."""
+    match = re.fullmatch(
+        rf"shard {number + 1} of {count}: {re.escape(entries)}, "
+        r"setup (\d+) s, Stryker (\d+) s\n",
+        summary.read_text(),
+    )
+    assert match, summary.read_text()
+    setup, stryker = int(match[1]), int(match[2])
+    npx_started, npx_ended = (int(line) for line in times.read_text().split())
+    # JOB_STARTED is t0 - 30. Setup ends no later than npx starts, so a build
+    # that measures setup after Stryker returns reports more than this bound.
+    assert 30 <= setup <= npx_started - (t0 - 30)
+    # Stryker's time covers the stub's 2-second run and nothing before it.
+    assert npx_ended - npx_started <= stryker <= t1 - t0
+
+
+@pytest.mark.parametrize("argument,number", [("0", 0), ("1", 1), ("2", 2), ("01", 1)])
+def test_shard_javascript_runs_its_file_and_keeps_the_report(
+    shard_repo, argument, number
+):
+    assert_shard_runs(shard_repo, argument, number)
+
+
+def assert_shard_runs(shard_repo, argument, number):
+    """Case 13's checks: the argument runs shard `number` of THREE_PLAN."""
+    repo, env, log, summary = shard_repo
+    name = THREE_FILES[number]
+    t0 = int(time.time())
+    env["JOB_STARTED"] = str(t0 - 30)
+    times = repo.parent / "npx-times"
+    env["STUB_TIMES"] = str(times)
+    result = run(repo, "shard-javascript", argument, extra_env=env)
+    t1 = int(time.time()) + 1
+    assert (result.returncode, result.stdout, result.stderr) == (0, STRYKER_LINES, "")
+    assert log.read_text() == npx_call(name)
+    assert json.loads(
+        (repo / "mutation-results" / str(number) / "mutation.json").read_text()
+    ) == {"stub report for": name}
+    assert sorted(p.name for p in (repo / "mutation-results").iterdir()) == [
+        str(number)
+    ]
+    assert_timed_summary(summary, number, 3, name, t0, times, t1)
+
+
+def test_shard_javascript_passes_every_entry_of_its_shard(shard_repo):
+    repo, env, log, summary = shard_repo
+    plan = {
+        "files": ["src/a.js", "src/b.ts", "src/c.js"],
+        "shards": [["src/c.js"], ["src/a.js", "src/b.ts"]],
+    }
+    (repo / "mutation-plan.json").write_text(json.dumps(plan))
+    t0 = int(time.time())
+    env["JOB_STARTED"] = str(t0 - 30)
+    times = repo.parent / "npx-times"
+    env["STUB_TIMES"] = str(times)
+    result = run(repo, "shard-javascript", "1", extra_env=env)
+    t1 = int(time.time()) + 1
+    assert (result.returncode, result.stderr) == (0, "")
+    assert log.read_text() == npx_call("src/a.js,src/b.ts")
+    assert (repo / "mutation-results/1/mutation.json").exists()
+    assert_timed_summary(summary, 1, 2, "src/a.js,src/b.ts", t0, times, t1)
+
+
+def test_shard_javascript_stops_when_stryker_fails(shard_repo):
+    repo, env, log, summary = shard_repo
+    env["STUB_NPX_EXIT"] = "3"
+    result = run(repo, "shard-javascript", "1", extra_env=env)
+    assert result.returncode == 3
+    assert log.read_text() == npx_call("src/other file.ts")
+    assert not (repo / "mutation-results").exists() and summary.read_text() == ""
+
+
+def test_shard_javascript_refuses_a_missing_report(shard_repo):
+    repo, env, log, summary = shard_repo
+    stale = repo / "reports/mutation/mutation.json"
+    stale.parent.mkdir(parents=True)
+    stale.write_text('{"stale": true}\n')
+    env["STUB_NO_REPORT"] = "1"
+    result = run(repo, "shard-javascript", "1", extra_env=env)
+    assert (result.returncode, result.stderr) == (
+        1,
+        "Stryker wrote no report: reports/mutation/mutation.json\n",
+    )
+    assert not (repo / "mutation-results").exists() and summary.read_text() == ""
+
+
+@pytest.mark.parametrize(
+    "argument,missing,message",
+    [
+        (None, None, "shard-javascript needs a shard number\n"),
+        ("x", None, "shard number must be a whole number: x\n"),
+        ("3", None, "no shard 3 in mutation-plan.json\n"),
+        ("1", "JOB_STARTED", "JOB_STARTED is not set\n"),
+        ("1", "GITHUB_STEP_SUMMARY", "GITHUB_STEP_SUMMARY is not set\n"),
+        ("1", "plan", "mutation-plan.json not found\n"),
+    ],
+)
+def test_shard_javascript_refuses_bad_inputs(shard_repo, argument, missing, message):
+    repo, env, log, _ = shard_repo
+    if missing == "plan":
+        (repo / "mutation-plan.json").unlink()
+    elif missing:
+        del env[missing]
+    args = () if argument is None else (argument,)
+    result = run(repo, "shard-javascript", *args, extra_env=env)
+    assert (result.returncode, result.stdout, result.stderr) == (2, "", message)
+    assert not log.exists()
+
+
+# checks-javascript
+
+
+PYTHON_STUB = r"""#!/usr/bin/env bash
+printf 'python ' >> "$CALL_LOG"
+printf '%s|' "$@" >> "$CALL_LOG"
+printf '\n' >> "$CALL_LOG"
+exit "${STUB_EXIT:-0}"
+"""
+
+
+@pytest.fixture
+def checks_stub(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    python = tmp_path / "python"
+    python.write_text(PYTHON_STUB)
+    python.chmod(0o755)
+    log = tmp_path / "calls"
+    return repo, {"PYTHON": str(python), "CALL_LOG": str(log)}, log
+
+
+@pytest.mark.parametrize(
+    "private,reason,expected",
+    [
+        ("true", "", "--private|"),
+        ("false", SKIP_NONE, f"--skipped|{SKIP_NONE}|"),
+        (
+            "false",
+            "",
+            "--plan-file|mutation-plan.json|--shards|mutation-shards|"
+            "--survivors-file|.mutation-survivors.yml|",
+        ),
+    ],
+)
+def test_checks_javascript_passes_exact_mode(checks_stub, private, reason, expected):
+    repo, env, log = checks_stub
+    results = {
+        "TESTS_RESULT": "success",
+        "PLAN_RESULT": "skipped" if private == "true" else "success",
+        "MUTATE_RESULT": "skipped" if private == "true" or reason else "success",
+        "REPOSITORY_PRIVATE": private,
+        "PLAN_SKIPPED": reason,
+    }
+    result = run(repo, "checks-javascript", extra_env={**env, **results})
+    assert result.returncode == 0
+    assert log.read_text() == (
+        "python -m|ci_workflows|mutation-checks|--format|stryker|--tests|success|"
+        f"--plan|{results['PLAN_RESULT']}|--mutate|{results['MUTATE_RESULT']}|"
+        f"{expected}\n"
+    )
+
+
+@pytest.mark.parametrize("code", [1, 2])
+def test_checks_javascript_propagates_exit(checks_stub, code):
+    repo, env, log = checks_stub
+    result = run(
+        repo,
+        "checks-javascript",
+        extra_env={
+            **env,
+            "TESTS_RESULT": "success",
+            "PLAN_RESULT": "success",
+            "MUTATE_RESULT": "success",
+            "STUB_EXIT": str(code),
+        },
+    )
+    # The stub must have run: on the base, "unknown command" also exits 2.
+    assert (result.returncode, result.stderr) == (code, "")
+    assert log.read_text().startswith(
+        "python -m|ci_workflows|mutation-checks|--format|stryker|"
+    )
+
+
+@pytest.mark.parametrize("missing", ["TESTS_RESULT", "PLAN_RESULT", "MUTATE_RESULT"])
+def test_checks_javascript_requires_results(checks_stub, missing):
+    repo, env, log = checks_stub
+    results = {
+        "TESTS_RESULT": "success",
+        "PLAN_RESULT": "success",
+        "MUTATE_RESULT": "success",
+    }
+    del results[missing]
+    result = run(repo, "checks-javascript", extra_env={**env, **results})
+    assert (result.returncode, result.stdout, result.stderr) == (
+        2,
+        "",
+        f"{missing} is not set\n",
+    )
+    assert not log.exists()
+
+
+@pytest.fixture
+def real_shards(tmp_path):
+    repo = tmp_path / "repo"
+    shutil.copytree(STRYKER_SHARDS, repo / "mutation-shards")
+    (repo / "mutation-shards/plan.json").rename(repo / "mutation-plan.json")
+    return repo
+
+
+@pytest.mark.parametrize(
+    "survivors,expected",
+    [
+        (EXPLAINED, (0, MERGE_LINE + "mutation survivors accepted\n", "")),
+        (
+            "[]\n",
+            (
+                1,
+                MERGE_LINE + f"unexplained mutant: {MATH_KEY_ONE}, {MATH_KEY_TWO}\n",
+                "",
+            ),
+        ),
+    ],
+)
+def test_checks_javascript_real_cli_judges_merged_shards(
+    real_shards, survivors, expected
+):
+    repo = real_shards
+    (repo / ".mutation-survivors.yml").write_text(survivors)
+    result = run(
+        repo,
+        "checks-javascript",
+        extra_env={
+            "TESTS_RESULT": "success",
+            "PLAN_RESULT": "success",
+            "MUTATE_RESULT": "success",
+            "REPOSITORY_PRIVATE": "false",
+            "PLAN_SKIPPED": "",
+        },
+    )
+    assert (result.returncode, result.stdout, result.stderr) == expected
+
+
+@pytest.mark.parametrize(
+    "private,reason,expected",
+    [
+        ("true", "", "mutation skipped in a private repository\n"),
+        ("false", SKIP_NONE, f"mutation skipped: {SKIP_NONE}\n"),
+    ],
+)
+def test_checks_javascript_real_cli_skips(tmp_path, private, reason, expected):
+    result = run(
+        tmp_path,
+        "checks-javascript",
+        extra_env={
+            "TESTS_RESULT": "success",
+            "PLAN_RESULT": "skipped" if private == "true" else "success",
+            "MUTATE_RESULT": "skipped",
+            "REPOSITORY_PRIVATE": private,
+            "PLAN_SKIPPED": reason,
+        },
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (0, expected, "")
+
+
+# mutate-javascript, existing behaviour on the line 97b moves into a shared helper
+
+
+def test_mutate_javascript_filters_through_the_real_source_filter(js_repo, tmp_path):
+    repo, base, env, _ = js_repo
+    three_sources(repo)
+    noise(repo)
+    commit(repo, "head")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    npx = bin_dir / "npx"
+    npx.write_text(NPX)
+    npx.chmod(0o755)
+    log = tmp_path / "calls"
+    result = run(
+        repo,
+        "mutate-javascript",
+        base_sha=base,
+        extra_env={
+            **env,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "CALL_LOG": str(log),
+            "STUB_LINES": "",
+            "STUB_NPX_EXIT": "7",
+        },
+    )
+    # The stub fails, so the glue stops before the survivors gate reads its report.
+    assert (result.returncode, result.stdout, result.stderr) == (7, "", "")
+    assert log.read_text() == npx_call(",".join(THREE_FILES))
+
+
+# Issue #39: a shard argument too long for bash's 64-bit arithmetic
+
+
+# 2^63 wraps to a negative number. 10^20 - 1 wraps to 7766279631452241919.
+# The third is 1 written with 19 characters: the limit counts the argument as
+# given, leading zeros included.
+OVERFLOWING = ["9223372036854775808", "99999999999999999999", "0000000000000000001"]
+
+PYTHON_PLAN = {
+    "functions": ["sample.x_add"],
+    "sources": ["sample/__init__.py"],
+    "mutants": 3,
+    "shards": [
+        ["sample.x_add__mutmut_1"],
+        ["sample.x_add__mutmut_2"],
+        ["sample.x_add__mutmut_3"],
+    ],
+}
+
+MUTMUT = r"""#!/usr/bin/env bash
+printf 'mutmut %s\n' "$*" >> "$CALL_LOG"
+"""
+
+
+@pytest.fixture
+def python_shard_repo(tmp_path):
+    """Everything shard-python needs, so the argument is the only thing wrong."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "mutation-plan.json").write_text(json.dumps(PYTHON_PLAN))
+    summary = tmp_path / "summary"
+    summary.write_text("")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    mutmut = bin_dir / "mutmut"
+    mutmut.write_text(MUTMUT)
+    mutmut.chmod(0o755)
+    python = tmp_path / "python"
+    python.write_text(PYTHON_STUB)
+    python.chmod(0o755)
+    log = tmp_path / "calls"
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "PYTHON": str(python),
+        "CALL_LOG": str(log),
+        "JOB_STARTED": str(int(time.time()) - 30),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    return repo, env, log, summary
+
+
+@pytest.mark.parametrize("argument", OVERFLOWING)
+def test_shard_python_refuses_an_overflowing_argument(python_shard_repo, argument):
+    repo, env, log, summary = python_shard_repo
+    result = run(repo, "shard-python", argument, extra_env=env)
+    assert (result.returncode, result.stdout, result.stderr) == (
+        2,
+        "",
+        f"no shard {argument}\n",
+    )
+    # Neither mutation-config nor mutmut ran, and nothing was published.
+    assert not log.exists()
+    assert summary.read_text() == ""
+    assert not (repo / "mutation-results").exists()
+
+
+@pytest.mark.parametrize("argument", OVERFLOWING)
+def test_shard_javascript_refuses_an_overflowing_argument(shard_repo, argument):
+    repo, env, log, summary = shard_repo
+    result = run(repo, "shard-javascript", argument, extra_env=env)
+    assert (result.returncode, result.stdout, result.stderr) == (
+        2,
+        "",
+        f"no shard {argument}\n",
+    )
+    assert not log.exists()
+    assert summary.read_text() == ""
+    assert not (repo / "mutation-results").exists()
+
+
+def test_shard_javascript_accepts_an_eighteen_digit_argument(shard_repo):
+    # 18 characters, the longest argument allowed, meaning shard 1.
+    assert_shard_runs(shard_repo, "000000000000000001", 1)
