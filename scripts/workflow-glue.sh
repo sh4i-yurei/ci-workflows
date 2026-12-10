@@ -178,14 +178,29 @@ plan_python() {
   printf 'shards=%s\nskipped=\n' "$shard_numbers" >> "$GITHUB_OUTPUT"
 }
 
-shard_python() {
-  if (( $# == 0 )); then echo 'shard-python needs a shard number' >&2; return 2; fi
-  local number=$1
-  if [[ ! $number =~ ^[0-9]+$ ]]; then
-    printf 'shard number must be a whole number: %s\n' "$number" >&2
+# Prints a shard argument as the shard number counted from 0, or refuses it.
+# An argument longer than 18 characters is refused before the arithmetic:
+# bash's arithmetic wraps from 2^63, and a wrapped number can be negative.
+# Every 18-digit number is below 10^18, so it can never wrap.
+shard_argument() {
+  local command=$1
+  shift
+  if (( $# == 0 )); then printf '%s needs a shard number\n' "$command" >&2; return 2; fi
+  local argument=$1
+  if [[ ! $argument =~ ^[0-9]+$ ]]; then
+    printf 'shard number must be a whole number: %s\n' "$argument" >&2
     return 2
   fi
-  number=$((10#$number))
+  if (( ${#argument} > 18 )); then
+    printf 'no shard %s\n' "$argument" >&2
+    return 2
+  fi
+  printf '%s\n' "$((10#$argument))"
+}
+
+shard_python() {
+  local number
+  number=$(shard_argument shard-python "$@") || return $?
   if [[ -z ${JOB_STARTED:-} ]]; then echo 'JOB_STARTED is not set' >&2; return 2; fi
   if [[ -z ${GITHUB_STEP_SUMMARY:-} ]]; then echo 'GITHUB_STEP_SUMMARY is not set' >&2; return 2; fi
   if [[ ! -f mutation-plan.json ]]; then echo 'mutation-plan.json not found' >&2; return 2; fi
@@ -255,11 +270,15 @@ checks_python() {
   "$PYTHON" -m ci_workflows "${args[@]}"
 }
 
+changed_javascript() {
+  diff_files names '*.js' '*.mjs' '*.cjs' '*.ts' '*.mts' '*.cts' | sources javascript
+}
+
 mutate_javascript() {
   local -a changed=() scope=()
   local file mutate_globs
   local changed_text
-  changed_text=$(diff_files names '*.js' '*.mjs' '*.cjs' '*.ts' '*.mts' '*.cts' | sources javascript)
+  changed_text=$(changed_javascript)
   if [[ -n $changed_text ]]; then mapfile -t changed <<< "$changed_text"; fi
   (( ${#changed[@]} )) || return 0
   for file in "${changed[@]}"; do
@@ -272,6 +291,84 @@ mutate_javascript() {
   mutate_globs=$(IFS=,; echo "${changed[*]}")
   npx --no-install stryker run --mutate "$mutate_globs" --reporters json,clear-text
   "$PYTHON" -m ci_workflows survivors --format stryker --results reports/mutation/mutation.json --survivors-file .mutation-survivors.yml "${scope[@]}"
+}
+
+plan_javascript() {
+  if [[ -z ${GITHUB_OUTPUT:-} ]]; then
+    echo 'GITHUB_OUTPUT is not set' >&2
+    return 2
+  fi
+  local reason='' changed_text file count shard_numbers
+  local -a changed=() files=() args=(stryker-plan)
+  if [[ -n ${PUSHED_REF:-} && -n ${DEFAULT_BRANCH:-} && $PUSHED_REF == "$DEFAULT_BRANCH" ]]; then
+    reason="push to the default branch $DEFAULT_BRANCH"
+  else
+    changed_text=$(changed_javascript) || return $?
+    if [[ -n $changed_text ]]; then mapfile -t changed <<< "$changed_text"; fi
+    for file in "${changed[@]}"; do
+      [[ -f $file ]] && files+=("$file")
+    done
+    if (( ${#files[@]} == 0 )); then reason='no JavaScript or TypeScript source changed'; fi
+  fi
+  if [[ -n $reason ]]; then
+    printf 'mutation skipped: %s\n' "$reason"
+    printf 'shards=[]\nskipped=%s\n' "$reason" >> "$GITHUB_OUTPUT"
+    return 0
+  fi
+  for file in "${files[@]}"; do args+=(--file "$file"); done
+  "$PYTHON" -m ci_workflows "${args[@]}" > mutation-plan.json || return $?
+  shard_numbers=$(jq -c '[range(.shards | length)]' mutation-plan.json) || return $?
+  count=$(jq -r '.shards | length' mutation-plan.json) || return $?
+  printf 'mutation plan: %s files in %s shards\n' "$(jq -r '.files | length' mutation-plan.json)" "$count"
+  printf 'shards=%s\nskipped=\n' "$shard_numbers" >> "$GITHUB_OUTPUT"
+}
+
+shard_javascript() {
+  local number
+  number=$(shard_argument shard-javascript "$@") || return $?
+  if [[ -z ${JOB_STARTED:-} ]]; then echo 'JOB_STARTED is not set' >&2; return 2; fi
+  if [[ -z ${GITHUB_STEP_SUMMARY:-} ]]; then echo 'GITHUB_STEP_SUMMARY is not set' >&2; return 2; fi
+  if [[ ! -f mutation-plan.json ]]; then echo 'mutation-plan.json not found' >&2; return 2; fi
+  local count mutate report=reports/mutation/mutation.json
+  count=$(jq -r '.shards | length' mutation-plan.json) || return 2
+  if (( number >= count )); then
+    printf 'no shard %s in mutation-plan.json\n' "$number" >&2
+    return 2
+  fi
+  mutate=$(jq -r --argjson n "$number" '.shards[$n] | join(",")' mutation-plan.json) || return 2
+  rm -f "$report"
+  local started status=0 setup stryker
+  started=$(date +%s)
+  setup=$(( started - JOB_STARTED ))
+  npx --no-install stryker run --mutate "$mutate" --reporters json,clear-text || status=$?
+  if (( status != 0 )); then return "$status"; fi
+  stryker=$(( $(date +%s) - started ))
+  if [[ ! -f $report ]]; then
+    printf 'Stryker wrote no report: %s\n' "$report" >&2
+    return 1
+  fi
+  mkdir -p "mutation-results/$number"
+  cp "$report" "mutation-results/$number/mutation.json"
+  printf 'shard %s of %s: %s, setup %s s, Stryker %s s\n' "$((number + 1))" "$count" "$mutate" "$setup" "$stryker" >> "$GITHUB_STEP_SUMMARY"
+}
+
+checks_javascript() {
+  local required
+  for required in TESTS_RESULT PLAN_RESULT MUTATE_RESULT; do
+    if [[ -z ${!required:-} ]]; then
+      printf '%s is not set\n' "$required" >&2
+      return 2
+    fi
+  done
+  local -a args=(mutation-checks --format stryker --tests "$TESTS_RESULT" --plan "$PLAN_RESULT" --mutate "$MUTATE_RESULT")
+  if [[ ${REPOSITORY_PRIVATE:-} == true ]]; then
+    args+=(--private)
+  elif [[ -n ${PLAN_SKIPPED:-} ]]; then
+    args+=(--skipped "$PLAN_SKIPPED")
+  else
+    args+=(--plan-file mutation-plan.json --shards mutation-shards --survivors-file .mutation-survivors.yml)
+  fi
+  "$PYTHON" -m ci_workflows "${args[@]}"
 }
 
 command=${1:?command required}
@@ -289,5 +386,8 @@ case $command in
   shard-python) shard_python "$@" ;;
   checks-python) checks_python ;;
   mutate-javascript) mutate_javascript ;;
+  plan-javascript) plan_javascript ;;
+  shard-javascript) shard_javascript "$@" ;;
+  checks-javascript) checks_javascript ;;
   *) echo "unknown command: $command" >&2; exit 2 ;;
 esac
