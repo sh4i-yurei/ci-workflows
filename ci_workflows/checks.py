@@ -21,6 +21,7 @@ from unidiff import PatchSet
 from ci_workflows.errors import ConfigurationError
 from ci_workflows import rehearsal, rehearse
 from ci_workflows.mutation import (
+    baseline_plan as mutation_baseline_plan,
     checks_verdict as mutation_checks_verdict,
     configure as mutation_configure,
     load_mutmut,
@@ -717,6 +718,10 @@ def main(argv: list[str] | None = None) -> int:
     plan_parser.add_argument("--source", action="append", required=True)
     plan_parser.add_argument("--selected-function", action="append", required=True)
     plan_parser.add_argument("--per-shard", type=int, default=200)
+    baseline_parser = commands.add_parser("baseline-plan")
+    baseline_parser.add_argument("--config", type=Path, required=True)
+    baseline_parser.add_argument("--functions-json", required=True)
+    baseline_parser.add_argument("--per-shard", type=int, default=200)
     merge_parser = commands.add_parser("mutation-merge")
     merge_parser.add_argument("--into", required=True)
     merge_parser.add_argument("--shard", action="append", required=True)
@@ -734,7 +739,9 @@ def main(argv: list[str] | None = None) -> int:
         "--format", choices=["mutmut", "stryker"], default="mutmut"
     )
     job_results = ["success", "failure", "cancelled", "skipped"]
-    checks_parser.add_argument("--tests", choices=job_results, required=True)
+    tests_or_baseline = checks_parser.add_mutually_exclusive_group(required=True)
+    tests_or_baseline.add_argument("--tests", choices=job_results)
+    tests_or_baseline.add_argument("--baseline", action="store_true")
     checks_parser.add_argument("--plan", choices=job_results, required=True)
     checks_parser.add_argument("--mutate", choices=job_results, required=True)
     skip = checks_parser.add_mutually_exclusive_group()
@@ -783,6 +790,7 @@ def main(argv: list[str] | None = None) -> int:
             "filter-sources",
             "source-paths",
             "mutation-plan",
+            "baseline-plan",
             "mutation-merge",
             "mutation-config",
             "stryker-plan",
@@ -805,6 +813,18 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 json.dumps(
                     mutation_plan(args.source, args.selected_function, args.per_shard),
+                    separators=(",", ":"),
+                )
+            )
+            return 0
+        elif args.command == "baseline-plan":
+            print(
+                json.dumps(
+                    mutation_baseline_plan(
+                        read_source_paths(args.config),
+                        args.functions_json,
+                        args.per_shard,
+                    ),
                     separators=(",", ":"),
                 )
             )

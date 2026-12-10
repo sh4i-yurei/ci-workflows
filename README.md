@@ -7,6 +7,7 @@ These public reusable GitHub Actions workflows run the checks in the testing sta
 | Workflow | Checks |
 | --- | --- |
 | `python.yml` | pytest branch coverage, changed lines, floor, and mutation of the changed functions |
+| `python-mutation.yml` | Mutation baseline of named Python functions at a named commit, started by hand |
 | `javascript.yml` | Node test runner branch coverage, changed lines, and floor |
 | `shell.yml` | Bats under kcov, changed lines, and floor |
 | `powershell.yml` | Pester 5.7.1 tests on Windows PowerShell 5.1; changed lines and floor on Linux |
@@ -48,6 +49,26 @@ The Python workflow runs four jobs. `tests` runs the caller's tests with branch 
 Require the `checks` job in the caller's ruleset. It runs even after another job fails, and passes only when every job before it passed or was skipped for a reason it prints, because GitHub counts a skipped job as a pass.
 
 Mutation is skipped on a push to the default branch, because the branch's own push already ran it, when no Python function changed, and in a private repository. A newer push to the same branch cancels the older run, except on the default branch, where a newer run waits for the running one instead of cancelling it.
+
+A mutation baseline measures functions that no push changed, such as before a fix, at any commit. `python-mutation.yml` runs the same `plan`, `mutate` and `checks` jobs as `python.yml`, at the commit in its `commit` input and on the functions in its `functions` input, without the `tests` job. `commit` is a full 40-character SHA. `functions` is a JSON list of mutmut function names, such as `["sample.x_add", "sample.other.xǁBoxǁsize"]`, each in one of the caller's `source_paths`; a name that is not, or that has no mutants, fails the plan. Its other inputs are `install_command`, `caller_job` and `system_packages`, as in `python.yml`. A caller starts it from a workflow that runs on `workflow_dispatch`, which GitHub offers only for a workflow file on the default branch, and passes its inputs through:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      commit: {required: true, type: string}
+      functions: {required: true, type: string}
+jobs:
+  baseline:
+    uses: sh4i-yurei/ci-workflows/.github/workflows/python-mutation.yml@<sha>
+    with:
+      install_command: python -m pip install -e '.[test]'
+      caller_job: baseline
+      commit: ${{ inputs.commit }}
+      functions: ${{ inputs.functions }}
+```
+
+The `checks` job's verdict is the baseline: the survivors gate's message for those functions at that commit. A private repository runs its baselines locally; there the plan is skipped and `checks` fails with a configuration error.
 
 ## Pinning a caller
 

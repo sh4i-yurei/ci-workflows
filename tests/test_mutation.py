@@ -1250,7 +1250,12 @@ def test_checks_requires_job_results(missing, capsys):
     with pytest.raises(SystemExit) as error:
         main(args)
     assert error.value.code == 2
-    assert f"the following arguments are required: {missing}" in capsys.readouterr().err
+    expected = (
+        "one of the arguments --tests --baseline is required"
+        if missing == "--tests"
+        else f"the following arguments are required: {missing}"
+    )
+    assert expected in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("unknown", ["--tests", "--plan", "--mutate"])
@@ -1300,3 +1305,337 @@ def test_the_tests_folder_mutmut_copies_into_every_shard_holds_no_result_files(
         shutil.copytree(Path(__file__).parent, shard / "tests")
         shards.append(shard)
     merge(tmp_path / "merged", shards)
+
+
+NAMES_ERROR = "configuration error: --functions-json must be a JSON list of unique function names\n"
+BOX_SOURCE = "class Box:\n    def size(self):\n        return 1 + 1\n"
+
+
+def cli(*args):
+    """Run the CLI in-process; an argparse refusal becomes exit 2 with its message."""
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with redirect_stdout(stdout), redirect_stderr(stderr):
+        try:
+            code = main([*map(str, args)])
+        except SystemExit as exit:
+            code = exit.code
+    return SimpleNamespace(
+        returncode=code, stdout=stdout.getvalue(), stderr=stderr.getvalue()
+    )
+
+
+def baseline(functions, *extra, config="pyproject.toml"):
+    text = functions if isinstance(functions, str) else json.dumps(functions)
+    return cli("baseline-plan", "--config", config, "--functions-json", text, *extra)
+
+
+def outcome(result):
+    return result.returncode, result.stdout, result.stderr
+
+
+# C1-C8: baseline-plan builds the same plan mutation-plan builds, from mutmut names alone.
+
+
+def test_c1_single_function_matches_mutation_plan(tmp_path, monkeypatch):
+    fixture_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    expected = invoke(
+        "mutation-plan",
+        "--source",
+        "sample/__init__.py",
+        "--selected-function",
+        "sample.x_add",
+    )
+    assert expected.returncode == 0
+    assert outcome(baseline(["sample.x_add"])) == (0, expected.stdout, "")
+
+
+@pytest.mark.parametrize("extra", [(), ("--per-shard", "2")])
+def test_c2_two_modules_match_mutation_plan(tmp_path, monkeypatch, extra):
+    fixture_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    expected = plan(*extra)
+    assert expected.returncode == 0
+    result = baseline(["sample.other.x_twice", "sample.x_add"], *extra)
+    assert outcome(result) == (0, expected.stdout, "")
+    assert json.loads(result.stdout)["sources"] == [
+        "sample/other.py",
+        "sample/__init__.py",
+    ]
+
+
+def test_c2_sources_follow_the_first_function_naming_them(tmp_path, monkeypatch):
+    fixture_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    result = baseline(["sample.x_add", "sample.other.x_twice", "sample.x_unchanged"])
+    assert result.returncode == 0
+    data = json.loads(result.stdout)
+    assert data["sources"] == ["sample/__init__.py", "sample/other.py"]
+    assert data["functions"] == [
+        "sample.x_add",
+        "sample.other.x_twice",
+        "sample.x_unchanged",
+    ]
+
+
+@pytest.mark.parametrize(
+    "functions,missing",
+    [
+        (["sample.x_add", "sample.x_missing"], "sample.x_missing"),
+        (
+            ["sample.x_gone", "sample.other.x_lost"],
+            "sample.x_gone, sample.other.x_lost",
+        ),
+    ],
+)
+def test_c3_a_function_without_mutants_fails(tmp_path, monkeypatch, functions, missing):
+    fixture_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert outcome(baseline(functions)) == (
+        2,
+        "",
+        f"configuration error: selected functions have no mutants: {missing}\n",
+    )
+
+
+@pytest.mark.parametrize("name", ["tests.test_sample.x_test_add", "elsewhere.x_add"])
+def test_c4_a_function_outside_the_source_paths_fails(tmp_path, monkeypatch, name):
+    fixture_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert outcome(baseline(["sample.x_add", name])) == (
+        2,
+        "",
+        f"configuration error: function is not in a mutation source path: {name}\n",
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[]",
+        '"sample.x_add"',
+        '["sample.x_add", "sample.x_add"]',
+        '[""]',
+        "[1]",
+        "{}",
+        "not json",
+    ],
+)
+def test_c5_the_selection_must_be_a_list_of_unique_names(tmp_path, monkeypatch, text):
+    fixture_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert outcome(baseline(text)) == (2, "", NAMES_ERROR)
+
+
+@pytest.mark.parametrize("name", ["sample.add", "x_add", "sample.other.twice"])
+def test_c6_a_name_that_is_not_a_mutmut_function_name_fails(
+    tmp_path, monkeypatch, name
+):
+    fixture_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert outcome(baseline(["sample.x_add", name])) == (
+        2,
+        "",
+        f"configuration error: not a mutmut function name: {name}\n",
+    )
+
+
+def test_c7_a_method_key_plans_its_mutants(tmp_path, monkeypatch):
+    fixture_project(tmp_path)
+    (tmp_path / "sample/box.py").write_text(BOX_SOURCE)
+    monkeypatch.chdir(tmp_path)
+    name = "sample.box.xǁBoxǁsize"
+    expected = invoke(
+        "mutation-plan", "--source", "sample/box.py", "--selected-function", name
+    )
+    result = baseline([name])
+    assert outcome(result) == (0, expected.stdout, "")
+    assert json.loads(result.stdout)["mutants"] > 0
+
+
+def test_c8_a_src_layout_and_a_file_root(tmp_path, monkeypatch):
+    (tmp_path / "src/pkg").mkdir(parents=True)
+    (tmp_path / "src/pkg/__init__.py").write_text("")
+    (tmp_path / "src/pkg/mod.py").write_text("def f(a):\n    return a + 1\n")
+    (tmp_path / "solo.py").write_text("def g(a):\n    return a - 1\n")
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.mutmut]\nsource_paths = ["src", "solo.py"]\n'
+    )
+    monkeypatch.chdir(tmp_path)
+    result = baseline(["pkg.mod.x_f", "solo.x_g"])
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    assert data["sources"] == ["src/pkg/mod.py", "solo.py"]
+    assert data["functions"] == ["pkg.mod.x_f", "solo.x_g"]
+    assert all(
+        name.startswith(("pkg.mod.x_f__mutmut_", "solo.x_g__mutmut_"))
+        for shard in data["shards"]
+        for name in shard
+    )
+
+
+def test_c8_configuration_errors_are_reported(tmp_path, monkeypatch):
+    fixture_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert outcome(baseline(["sample.x_add"], "--per-shard", "0")) == (
+        2,
+        "",
+        "configuration error: --per-shard must be a positive whole number\n",
+    )
+    (tmp_path / "bare.toml").write_text("[tool.mutmut]\n")
+    assert outcome(baseline(["sample.x_add"], config="bare.toml")) == (
+        2,
+        "",
+        "configuration error: source paths must be a non-empty list\n",
+    )
+
+
+# C11-C14: cases added after the rule 29 run, one per kind of surviving mutant.
+
+
+@pytest.mark.parametrize(
+    "arguments, missing",
+    [
+        (["baseline-plan", "--functions-json", "[]"], "--config"),
+        (["baseline-plan", "--config", "pyproject.toml"], "--functions-json"),
+    ],
+)
+def test_c11_baseline_plan_requires_arguments(arguments, missing):
+    result = cli(*arguments)
+    assert result.returncode == 2
+    assert result.stderr.splitlines()[-1] == (
+        f"ci-checks baseline-plan: error: the following arguments are required: {missing}"
+    )
+
+
+def test_c12_default_shard_size_is_200(tmp_path, monkeypatch):
+    source = "def big(v):\n" + "    v = v + 1\n" * 67 + "    return v\n"
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/big.py").write_text(source)
+    (tmp_path / "pyproject.toml").write_text('[tool.mutmut]\nsource_paths = ["pkg"]\n')
+    monkeypatch.chdir(tmp_path)
+    result = baseline(["pkg.big.x_big"])
+    assert (result.returncode, result.stderr) == (0, "")
+    data = json.loads(result.stdout)
+    assert data["mutants"] == 201
+    assert [len(shard) for shard in data["shards"]] == [101, 100]
+
+
+def test_c13_baseline_plan_requires_mutmut_3_8_0(tmp_path, monkeypatch):
+    fixture_project(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "3.9.0")
+    assert outcome(baseline(["sample.x_add"])) == (
+        2,
+        "",
+        "configuration error: mutmut 3.8.0 is required for mutation planning\n",
+    )
+
+
+def test_c14_a_folder_named_like_a_python_file_is_a_folder(tmp_path, monkeypatch):
+    (tmp_path / "lib.py").mkdir()
+    (tmp_path / "lib.py/mod.py").write_text("def f(v):\n    return v + 1\n")
+    (tmp_path / "pyproject.toml").write_text('[tool.mutmut]\nsource_paths = ["lib.py"]\n')
+    monkeypatch.chdir(tmp_path)
+    result = baseline(["lib.py.mod.x_f"])
+    assert outcome(result) == outcome(
+        invoke(
+            "mutation-plan", "--source", "lib.py/mod.py", "--selected-function", "lib.py.mod.x_f"
+        )
+    )
+    assert json.loads(result.stdout)["sources"] == ["lib.py/mod.py"]
+
+
+# C9-C10: mutation-checks --baseline judges plan and shards without a tests job.
+
+
+def baseline_checks(*extra, plan_result="success", mutate="success"):
+    return cli(
+        "mutation-checks",
+        "--baseline",
+        "--plan",
+        plan_result,
+        "--mutate",
+        mutate,
+        *extra,
+    )
+
+
+@pytest.mark.parametrize(
+    "plan_result,mutate,expected",
+    [
+        ("failure", "skipped", (1, "mutation plan job ended failure\n", "")),
+        ("cancelled", "skipped", (2, "mutation plan job ended cancelled\n", "")),
+    ],
+)
+def test_c9_baseline_judges_the_plan_first(plan_result, mutate, expected):
+    assert outcome(baseline_checks(plan_result=plan_result, mutate=mutate)) == expected
+
+
+@pytest.mark.parametrize(
+    "plan_result,mutate", [("skipped", "skipped"), ("success", "success")]
+)
+def test_c9_a_private_baseline_is_a_configuration_error(plan_result, mutate):
+    assert outcome(
+        baseline_checks("--private", plan_result=plan_result, mutate=mutate)
+    ) == (
+        2,
+        "configuration error: a private repository runs mutation baselines locally, not on CI\n",
+        "",
+    )
+
+
+def test_c9_baseline_and_tests_are_exclusive_and_one_is_required(capsys):
+    with pytest.raises(SystemExit) as error:
+        main(
+            [
+                "mutation-checks",
+                "--baseline",
+                "--tests",
+                "success",
+                "--plan",
+                "success",
+                "--mutate",
+                "success",
+            ]
+        )
+    assert error.value.code == 2
+    assert (
+        "argument --tests: not allowed with argument --baseline"
+        in capsys.readouterr().err
+    )
+    with pytest.raises(SystemExit) as error:
+        main(["mutation-checks", "--plan", "success", "--mutate", "success"])
+    assert error.value.code == 2
+    assert (
+        "one of the arguments --tests --baseline is required" in capsys.readouterr().err
+    )
+
+
+@pytest.mark.parametrize("case", ["accepted", "survivor", "shards-failed"])
+def test_c10_baseline_merges_and_judges_survivors(tmp_path, monkeypatch, case):
+    source, data, shards, survivors, options = checks_project(tmp_path, monkeypatch)
+    planned = baseline(["sample.other.x_twice", "sample.x_add"], "--per-shard", "2")
+    assert json.loads(planned.stdout) == data
+    survivor = data["shards"][1][0] if case == "survivor" else None
+    write_check_shards(shards, data, survivor)
+    temp = tmp_path / "temporary"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    result = baseline_checks(
+        *options, mutate="failure" if case == "shards-failed" else "success"
+    )
+    expected = {
+        "accepted": (
+            0,
+            "merged 3 shards: 6 mutants with results\nmutation survivors accepted\n",
+            "",
+        ),
+        "survivor": (
+            1,
+            f"merged 3 shards: 6 mutants with results\nunexplained mutant: {survivor}\n",
+            "",
+        ),
+        "shards-failed": (1, "mutation shards ended failure\n", ""),
+    }[case]
+    assert outcome(result) == expected
