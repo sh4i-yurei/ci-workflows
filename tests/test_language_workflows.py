@@ -220,7 +220,7 @@ def test_shell_workflow_runs_bats_under_kcov():
     assert coverage["run"] == (
         "include_paths=$(bash .ci-workflows/scripts/workflow-glue.sh kcov-paths)\n"
         'kcov --cobertura-only --include-path="$include_paths" '
-        '.coverage-shell /usr/bin/bats "$TESTS_PATH"\n'
+        '"$PWD/.coverage-shell" /usr/bin/bats "$TESTS_PATH"\n'
         "sed -n '/<class /p' .coverage-shell/cov.xml\n"
     )
     assert coverage["env"] == {
