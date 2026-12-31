@@ -106,6 +106,8 @@ For a tailnet policy survivor, copy the `tailscale:` key printed by the policy c
 
 Every survivor in the selected scope must be listed. A mutmut entry is stale when its mutant ran and did not survive, or when its mutant is missing from a file the run mutated or from a file that no longer exists. CI mutates only the changed files, so it keeps an entry for a file that exists but wasn't mutated, because the run can't judge it. A Stryker entry outside the selected files is retained while its source file exists; entries for deleted files or mutants that ran and did not survive are stale. Blank reasons fail regardless of scope.
 
+The gate names everything it finds in one run, one line for each kind: mutants that ran without tests, stale entries, unexplained survivors and unexplained timeouts. A blank reason, or a selected function or file with no results, stops it before that.
+
 ## Mutation tool gaps
 
 Shell and PowerShell have no mutation tool. Their workflows enforce tests and changed-line coverage.

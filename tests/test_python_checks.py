@@ -550,6 +550,83 @@ def test_mutmut_survivors(tmp_path, mutants, entries, code, output):
     assert (result.returncode, result.stdout, result.stderr) == (code, output, "")
 
 
+def explained(*names):
+    return "".join(f"- mutant: {name}\n  reason: Equivalent\n" for name in names)
+
+
+@pytest.mark.parametrize(
+    ("mutants", "entries", "output"),
+    [
+        (
+            {
+                "pkg.f.x__mutmut_1": 1,
+                "pkg.f.x__mutmut_2": 0,
+                "pkg.f.x__mutmut_3": 33,
+                "pkg.f.x__mutmut_4": -24,
+                "pkg.f.x__mutmut_5": 0,
+                "pkg.f.x__mutmut_6": 0,
+            },
+            explained("pkg.f.x__mutmut_1", "pkg.f.x__mutmut_6"),
+            "mutant ran without tests: pkg.f.x__mutmut_3\n"
+            "stale mutant: pkg.f.x__mutmut_1\n"
+            "unexplained mutant: pkg.f.x__mutmut_2, pkg.f.x__mutmut_5\n"
+            "unexplained timeout: pkg.f.x__mutmut_4\n",
+        ),
+        (
+            {"pkg.f.x__mutmut_1": 1, "pkg.f.x__mutmut_4": -24},
+            explained("pkg.f.x__mutmut_1"),
+            "stale mutant: pkg.f.x__mutmut_1\nunexplained timeout: pkg.f.x__mutmut_4\n",
+        ),
+        (
+            {"pkg.f.x__mutmut_1": None, "pkg.f.x__mutmut_2": 1},
+            explained("pkg.f.x__mutmut_1", "pkg.f.x__mutmut_2"),
+            "mutant ran without tests: pkg.f.x__mutmut_1\n"
+            "stale mutant: pkg.f.x__mutmut_2\n",
+        ),
+    ],
+)
+def test_mutmut_gate_names_every_kind_of_problem(tmp_path, mutants, entries, output):
+    result = invoke(
+        "survivors",
+        "--format",
+        "mutmut",
+        "--results",
+        mutation_result(tmp_path, mutants),
+        "--survivors-file",
+        survivor_list(tmp_path, entries),
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (1, output, "")
+
+
+def test_missing_results_stop_the_gate_before_the_other_problems(tmp_path):
+    result = invoke(
+        "survivors",
+        "--format",
+        "mutmut",
+        "--results",
+        mutation_result(
+            tmp_path,
+            {
+                "pkg.f.x__mutmut_1": 1,
+                "pkg.f.x__mutmut_2": 0,
+                "pkg.f.x__mutmut_3": 33,
+                "pkg.f.x__mutmut_4": -24,
+            },
+        ),
+        "--survivors-file",
+        survivor_list(tmp_path, explained("pkg.f.x__mutmut_1")),
+        "--selected-function",
+        "pkg.f.x",
+        "--selected-function",
+        "pkg.f.missing",
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (
+        1,
+        "selected functions have no mutation results: pkg.f.missing\n",
+        "",
+    )
+
+
 TIMEOUT_RESULTS = Path(__file__).parent / "fixtures" / "mutation-timeout" / "mutmut"
 LOOP_FIRST = "pkg.loop.x_count_to__mutmut_4"
 LOOP_SECOND = "pkg.loop.x_count_to__mutmut_5"
