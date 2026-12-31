@@ -589,8 +589,6 @@ def survivor_check(
         for name, status in statuses.items()
         if status in no_tests_statuses and in_scope(name)
     )
-    if no_tests:
-        return 1, "mutant ran without tests: " + ", ".join(no_tests)
     survivors = {
         name
         for name, status in statuses.items()
@@ -628,15 +626,22 @@ def survivor_check(
             and Path(name.partition("#")[0]).is_file()
         )
 
-    stale = sorted(name for name in explanations if not still_valid(name))
-    if stale:
-        return 1, "stale mutant: " + ", ".join(stale)
-    unexplained = sorted(survivors - explanations)
-    if unexplained:
-        return 1, "unexplained mutant: " + ", ".join(unexplained)
-    unexplained_timeouts = sorted(timeouts - explanations)
-    if unexplained_timeouts:
-        return 1, "unexplained timeout: " + ", ".join(unexplained_timeouts)
+    # An explained mutant that ran without tests is named once, for that reason.
+    stale = sorted(
+        name for name in explanations - set(no_tests) if not still_valid(name)
+    )
+    problems = [
+        f"{kind}: {', '.join(names)}"
+        for kind, names in (
+            ("mutant ran without tests", no_tests),
+            ("stale mutant", stale),
+            ("unexplained mutant", sorted(survivors - explanations)),
+            ("unexplained timeout", sorted(timeouts - explanations)),
+        )
+        if names
+    ]
+    if problems:
+        return 1, "\n".join(problems)
     return 0, "mutation survivors accepted"
 
 
