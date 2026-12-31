@@ -1290,6 +1290,25 @@ def explanations(tmp_path, content):
                 "",
             ),
         ),
+        (
+            {0: "NoCoverage"},
+            "- mutant: src/app.js#ArithmeticOperator@2:0-2:1~cb23f6635a581786\n  reason: Equivalent\n",
+            (
+                1,
+                "mutant ran without tests: src/app.js#ArithmeticOperator@2:0-2:1~cb23f6635a581786\n",
+                "",
+            ),
+        ),
+        (
+            {0: "Survived"},
+            "- mutant: src/app.js#ArithmeticOperator@9:0-9:1~cb23f6635a581786\n  reason: Equivalent\n",
+            (
+                1,
+                "stale mutant: src/app.js#ArithmeticOperator@9:0-9:1~cb23f6635a581786\n"
+                "unexplained mutant: src/app.js#ArithmeticOperator@2:0-2:1~cb23f6635a581786\n",
+                "",
+            ),
+        ),
     ],
 )
 def test_stryker_survivors(tmp_path, mutants, entries, expected):
@@ -1385,7 +1404,8 @@ def test_stryker_explanations_still_accept_the_run_where_the_mutants_survived(
 def test_stryker_unexplained_survivors_are_reported_before_timeouts(tmp_path):
     assert timeout_stryker(tmp_path, "stryker-merged.json") == (
         1,
-        f"unexplained mutant: {MEMO_SET}, {MEMO_HAS}\n",
+        f"unexplained mutant: {MEMO_SET}, {MEMO_HAS}\n"
+        f"unexplained timeout: {LOOP_BLOCK}, {LOOP_UPDATE}\n",
         "",
     )
 
