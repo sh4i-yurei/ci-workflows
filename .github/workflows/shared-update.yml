@@ -1,0 +1,120 @@
+name: Update one caller of the shared checks
+on:
+  workflow_call:
+    inputs:
+      repository:
+        description: The caller's name, without its owner
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: shared-ci-updates
+    outputs:
+      needed: ${{ steps.needed.outputs.needed }}
+    steps:
+      - name: Check out shared checks with their history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Get a token that reads stored runs
+        id: token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23likO0Mug8XHHBDK1
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ inputs.repository }}
+          permission-actions: read
+          permission-contents: read
+      - name: See whether the caller's checks would change
+        id: needed
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPOSITORY: ${{ github.repository_owner }}/${{ inputs.repository }}
+        run: |
+          needed=$(bash scripts/update-needed.sh "$REPOSITORY")
+          echo "needed: $needed"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+      - name: Lay out stored runs
+        if: steps.needed.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPOSITORY: ${{ github.repository_owner }}/${{ inputs.repository }}
+        run: |
+          bash scripts/stored-runs.sh "$REPOSITORY" runs
+          # An artifact leaves out files whose names start with a dot, such as .mutation-survivors.yml.
+          tar -czf runs.tgz runs
+      - name: Hand them to the judging job
+        if: steps.needed.outputs.needed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stored-runs.${{ inputs.repository }}
+          path: runs.tgz
+          if-no-files-found: error
+          retention-days: 1
+  judge:
+    needs: fetch
+    if: needs.fetch.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      sentence: ${{ steps.judge.outputs.sentence }}
+    steps:
+      - name: Check out shared checks
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install shared checks
+        run: python -m pip install --constraint requirements/ci-lock.txt -e '.[mutation]'
+      - name: Get the stored runs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stored-runs.${{ inputs.repository }}
+          path: stored
+      - name: Judge them
+        id: judge
+        run: |
+          tar -xzf stored/runs.tgz -C stored
+          sentence=$(python -P -m ci_workflows preview --runs stored/runs)
+          echo "$sentence"
+          echo "sentence=$sentence" >> "$GITHUB_OUTPUT"
+  open:
+    needs: [fetch, judge]
+    # A failure before this still opens the update. Only a clear "nothing changes" doesn't.
+    if: ${{ !cancelled() && needs.fetch.outputs.needed != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: shared-ci-updates
+    steps:
+      - name: Check out shared checks
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Get a token for this repository only
+        id: token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23likO0Mug8XHHBDK1
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ inputs.repository }}
+          permission-contents: write
+          permission-workflows: write
+          permission-pull-requests: write
+          permission-statuses: write
+      - name: Open or renew the update
+        env:
+          RENOVATE_TOKEN: ${{ steps.token.outputs.token }}
+          REPOSITORY: ${{ github.repository_owner }}/${{ inputs.repository }}
+          SENTENCE: ${{ needs.judge.outputs.sentence || 'The stored mutation results could not be judged this time.' }}
+          IMAGE: docker.io/renovate/renovate@sha256:08939fa7fc3ba15f342cae7af715d741b30de2fdae758e2e7f4446dcebb49c5e # 45.61.0
+        run: |
+          docker run --rm -e RENOVATE_TOKEN -e REPOSITORY -e SENTENCE \
+            -e RENOVATE_CONFIG_FILE=/settings/shared-updates.js \
+            -v "$PWD/renovate:/settings:ro" "$IMAGE"
