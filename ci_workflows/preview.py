@@ -11,8 +11,8 @@ from ci_workflows.errors import ConfigurationError
 
 SHOWN = 10
 TIMEOUT_SECONDS = 300
-MUTANT = re.compile(r"([\w.]+)__mutmut_\d+")
-PLAIN_NAME = re.compile(r"[A-Za-z0-9_.]+")
+MUTANT = re.compile(r"([^\s,]+)__mutmut_\d+")
+PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 REST = "Coverage and the other languages show only in this pull request's own CI."
 
 

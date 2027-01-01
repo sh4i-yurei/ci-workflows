@@ -124,6 +124,24 @@ def test_a_name_that_is_not_plain_is_only_counted(tmp_path):
     )
 
 
+def test_hyphenated_modules_and_folders_keep_whole_function_names(tmp_path):
+    stored_run(
+        tmp_path,
+        "1",
+        statuses={
+            "hooks.research-log.x_main__mutmut_1": 0,
+            "hooks.research-gate.x_main__mutmut_1": 0,
+            "skills.tools-on-demand.hooks.rewrite.x_run__mutmut_1": 0,
+        },
+    )
+    assert preview(tmp_path) == (
+        0,
+        f"{TURNS_RED}`hooks.research-gate.main`, `hooks.research-log.main`, "
+        f"`skills.tools-on-demand.hooks.rewrite.run`. {REST}\n",
+        "",
+    )
+
+
 def test_results_that_are_missing_are_not_judged(tmp_path):
     shutil.rmtree(stored_run(tmp_path, "1") / "shards")
     stored_run(tmp_path, "2", explained=TIMEOUTS)
