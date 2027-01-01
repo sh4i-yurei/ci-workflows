@@ -1,0 +1,19 @@
+name: Updates of the shared checks
+on:
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: shared-updates
+jobs:
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        repository: [claude-config, codex-config, jev-decision-layer, keepbreathing-infra, workflow-engine]
+    uses: ./.github/workflows/shared-update.yml
+    with:
+      repository: ${{ matrix.repository }}
+    secrets: inherit

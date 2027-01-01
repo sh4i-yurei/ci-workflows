@@ -91,6 +91,12 @@ jobs:
 
 The example SHA is a placeholder. Replace it with a real commit SHA from this repository. Python local mutation needs the shared checks' `mutation` extra, which pins mutmut 3.8.0. A caller's local installation must preserve that version; installing a different mutmut version makes function selection fail. The workflow's mutate job installs that extra before the caller's install command, so the install command must not install another mutmut version. The shared check dependencies are pinned in `pyproject.toml` and its transitive dependency constraints are pinned in `requirements/ci-lock.txt`.
 
+### Updates open by themselves
+
+`shared-updates.yml` runs here once a day. When the checks that a repository in its list uses have changed on `main`, it gets a pull request titled "Use the latest shared CI checks", on a branch of its own for that version. A change that it wouldn't notice, such as one in the documentation here, opens nothing. The line on top says what the repository's stored mutation results show under the new checks. Nothing merges by itself, and a pull request that was closed stays closed for that version. A newer version closes the older open pull request and opens its own.
+
+A GitHub App opens them, with a key that only `main` of this repository can use. To add a repository, install the App on it and add its name to the list.
+
 ## Mutation survivors
 
 A caller can justify equivalent or unkillable mutants in `.mutation-survivors.yml`. Entries form a list. Each entry names the exact mutant and gives a non-empty reason:
