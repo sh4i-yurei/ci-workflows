@@ -86,10 +86,10 @@
 - mutant: ci_workflows.checks.x_select_functions__mutmut_21
   reason: The initial generated set is overwritten in mutmut mode and never read in
     ordinary function-selection mode.
-- mutant: ci_workflows.checks.x_main__mutmut_920
+- mutant: ci_workflows.checks.x_main__mutmut_941
   reason: When TS_ACCESS_TOKEN is absent, None and the empty string are both falsey
     and both select federated token retrieval.
-- mutant: ci_workflows.checks.x_main__mutmut_922
+- mutant: ci_workflows.checks.x_main__mutmut_943
   reason: When TS_ACCESS_TOKEN is absent, the omitted get default and the empty string
     are both falsey and both select federated token retrieval.
 - mutant: ci_workflows.checks.x_select_functions__mutmut_74
@@ -131,9 +131,9 @@
 - mutant: ci_workflows.mutation.x_plan__mutmut_52
   reason: With no shards the loop never runs, so the unused base and extra values
     change nothing.
-- mutant: ci_workflows.checks.x_main__mutmut_798
+- mutant: ci_workflows.checks.x_main__mutmut_813
   reason: The merged subfolder lives inside a temporary folder that is deleted afterwards, and no message names it, so its name changes nothing a caller can see.
-- mutant: ci_workflows.checks.x_main__mutmut_799
+- mutant: ci_workflows.checks.x_main__mutmut_814
   reason: The merged subfolder lives inside a temporary folder that is deleted afterwards, and no message names it, so its name changes nothing a caller can see.
 - mutant: ci_workflows.rehearsal.x__workflow__mutmut_3
   reason: After a YAML error the document is set to None, and the mutant sets it to an empty string; the next check refuses anything that isn't a mapping, so both give the same not-a-workflow refusal.
@@ -149,9 +149,9 @@
   reason: The format is read only by comparing it with 'stryker', and argparse does not check a default against the choices, so a default of XXmutmutXX takes the same mutmut path.
 - mutant: ci_workflows.checks.x_main__mutmut_329
   reason: The format is read only by comparing it with 'stryker', and argparse does not check a default against the choices, so a default of MUTMUT takes the same mutmut path.
-- mutant: ci_workflows.checks.x_main__mutmut_766
+- mutant: ci_workflows.checks.x_main__mutmut_781
   reason: The merged report's file name lives inside a temporary folder that is deleted afterwards, and no message names it, so its name changes nothing a caller can see.
-- mutant: ci_workflows.checks.x_main__mutmut_767
+- mutant: ci_workflows.checks.x_main__mutmut_782
   reason: The merged report's file name lives inside a temporary folder that is deleted afterwards, and no message names it, so its name changes nothing a caller can see.
 - mutant: ci_workflows.mutation.x_checks_verdict__mutmut_1
   reason: checks_verdict only compares result_format with 'stryker', so a default of XXmutmutXX takes the same mutmut path, and main always passes the format explicitly.
@@ -167,3 +167,7 @@
   reason: The placeholder function name is removed by rpartition('.') straight after, so "XXxXX" names the same module as "x".
 - mutant: ci_workflows.mutation.x_baseline_plan__mutmut_46
   reason: The placeholder function name is removed by rpartition('.') straight after, so "X" names the same module as "x".
+- mutant: ci_workflows.preview.x__failing_functions__mutmut_7
+  reason: subprocess.run reads check only for truth, so None is the same as False.
+- mutant: ci_workflows.preview.x__failing_functions__mutmut_13
+  reason: check is False when it is left out.

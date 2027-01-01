@@ -30,6 +30,7 @@ from ci_workflows.mutation import (
     plan as mutation_plan,
 )
 from ci_workflows import stryker
+from ci_workflows.preview import preview
 from ci_workflows.rules import alert_cases
 from ci_workflows.tailnet import policy_cases
 from ci_workflows.survivors import load_explanations
@@ -772,6 +773,8 @@ def main(argv: list[str] | None = None) -> int:
     source_path_input = source_paths.add_mutually_exclusive_group(required=True)
     source_path_input.add_argument("--config", type=Path)
     source_path_input.add_argument("--roots-json")
+    preview_parser = commands.add_parser("preview")
+    preview_parser.add_argument("--runs", type=Path, required=True)
     alerts = commands.add_parser("alerts")
     alerts.add_argument("--test-file", action="append", type=Path, required=True)
     policy = commands.add_parser("policy")
@@ -791,6 +794,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr
         if args.command
         in {
+            "preview",
             "select-functions",
             "filter-sources",
             "source-paths",
@@ -948,6 +952,8 @@ def main(argv: list[str] | None = None) -> int:
             for path in read_source_paths(args.config, args.roots_json):
                 print(path)
             return 0
+        elif args.command == "preview":
+            code, message = 0, preview(args.runs)
         elif args.command == "alerts":
             code, message = alert_cases(args.test_file)
         elif args.command == "policy":
