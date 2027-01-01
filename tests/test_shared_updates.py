@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_preview import ALL_PASS, TIMEOUTS, stored_run
 
 ROOT = Path(__file__).resolve().parents[1]
 CALLERS = [
@@ -313,10 +314,33 @@ else:
             archive.add(tree / "o-r-abc", "o-r-abc")
         shutil.rmtree(tree)
 
-    def fetch(self, folder):
+    def real_run(self, number, source):
+        """List a run whose stored files are a laid-out run with real-shaped results."""
+        self.run(number, artifacts=("plan", "shard.0"))
+        base = self.answers / "artifacts" / str(number)
+        shutil.rmtree(base)
+        shutil.copytree(source / "shards", base / "mutation.python.shard.0")
+        (base / "mutation.python.plan").mkdir()
+        shutil.copy(
+            source / "plan.json", base / "mutation.python.plan/mutation-plan.json"
+        )
+        tarball = self.answers / f"repos_o_r_tarball_{number:040x}"
+        with tarfile.open(tarball, "w:gz") as archive:
+            archive.add(source / "tree", "o-r-abc")
+
+    def answer_runs(self):
         (self.answers / "repos_o_r_actions_workflows_ci.yml_runs").write_text(
             json.dumps({"workflow_runs": self.runs})
         )
+
+    def answer_workflow(self, text):
+        encoded = base64.encodebytes(text.encode()).decode()
+        (self.answers / "repos_o_r_contents_.github_workflows_ci.yml").write_text(
+            json.dumps({"content": encoded})
+        )
+
+    def fetch(self, folder):
+        self.answer_runs()
         return subprocess.run(
             ["bash", str(present("scripts/stored-runs.sh")), "o/r", "stored"],
             cwd=folder,
@@ -400,8 +424,13 @@ def git(folder, *args):
 def test_an_update_is_needed_only_when_the_callers_checks_change(
     tmp_path, changed, needed
 ):
-    gh = Gh(tmp_path / "bin")
-    shared = tmp_path / "shared"
+    shared, text = shared_repository(tmp_path, changed)
+    assert update_needed(Gh(tmp_path / "bin"), shared, text) == (0, f"{needed}\n")
+
+
+def shared_repository(folder, changed):
+    """A small copy of this repository and a caller pinned before its last change."""
+    shared = folder / "shared"
     shared.mkdir()
     git(shared, "init", "-q", "-b", "main")
     (shared / "ci_workflows").mkdir()
@@ -416,14 +445,11 @@ def test_an_update_is_needed_only_when_the_callers_checks_change(
     git(shared, "commit", "-qm", "new")
     uses = "    uses: sh4i-yurei/ci-workflows/.github/workflows/"
     text = f"jobs:\n{uses}python.yml@{old}\n{uses}tailscale.yml@{old} # main\n"
-    assert update_needed(gh, shared, text) == (0, f"{needed}\n")
+    return shared, text
 
 
 def update_needed(gh, shared, text):
-    encoded = base64.encodebytes(text.encode()).decode()
-    (gh.answers / "repos_o_r_contents_.github_workflows_ci.yml").write_text(
-        json.dumps({"content": encoded})
-    )
+    gh.answer_workflow(text)
     result = subprocess.run(
         ["bash", str(present("scripts/update-needed.sh")), "o/r"],
         cwd=shared,
@@ -444,3 +470,80 @@ def test_a_pin_that_cannot_be_read_gives_no_answer(tmp_path, pin):
     text = f"uses: sh4i-yurei/ci-workflows/.github/workflows/python.yml@{pin}\n"
     code, output = update_needed(Gh(tmp_path / "bin"), shared, text)
     assert (code != 0, output) == (True, "")
+
+
+def run_step(job, name, folder, gh, **env):
+    """Run one step of the update as the runner would, and return what it set."""
+    run = step(workflow("shared-update.yml")["jobs"][job], name)["run"]
+    output = folder / "output"
+    result = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", run],
+        cwd=folder,
+        env=os.environ
+        | {
+            "PATH": f"{gh.path}:{os.environ['PATH']}",
+            "PYTHONPATH": str(ROOT),
+            "GITHUB_OUTPUT": str(output),
+        }
+        | env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return output.read_text() if output.exists() else ""
+
+
+def test_each_job_hands_its_result_to_the_next():
+    jobs = workflow("shared-update.yml")["jobs"]
+    needed = step(jobs["fetch"], "See whether the caller's checks would change")
+    judged = step(jobs["judge"], "Judge them")
+    assert (needed["id"], judged["id"]) == ("needed", "judge")
+    assert jobs["judge"]["outputs"] == {
+        "sentence": "${{ steps.judge.outputs.sentence }}"
+    }
+    upload = step(jobs["fetch"], "Hand them to the judging job")["with"]
+    download = step(jobs["judge"], "Get the stored runs")["with"]
+    assert upload["name"] == download["name"]
+
+
+@pytest.mark.parametrize(
+    "changed,needed", [("ci_workflows/checks.py", "true"), ("README.md", "false")]
+)
+def test_the_answer_is_set_as_the_steps_output(tmp_path, changed, needed):
+    shared, text = shared_repository(tmp_path, changed)
+    shutil.copytree(ROOT / "scripts", shared / "scripts", dirs_exist_ok=True)
+    gh = Gh(tmp_path / "bin")
+    gh.answer_workflow(text)
+    output = run_step(
+        "fetch",
+        "See whether the caller's checks would change",
+        shared,
+        gh,
+        REPOSITORY="o/r",
+    )
+    assert output == f"needed={needed}\n"
+
+
+def test_stored_results_reach_the_judging_job_with_their_hidden_files(tmp_path):
+    jobs = workflow("shared-update.yml")["jobs"]
+    upload = step(jobs["fetch"], "Hand them to the judging job")["with"]
+    download = step(jobs["judge"], "Get the stored runs")["with"]
+    gh = Gh(tmp_path / "bin")
+    gh.real_run(7, stored_run(tmp_path / "source", "7", explained=TIMEOUTS))
+    gh.answer_runs()
+    fetch = tmp_path / "fetch"
+    shutil.copytree(ROOT / "scripts", fetch / "scripts")
+    run_step("fetch", "Lay out stored runs", fetch, gh, REPOSITORY="o/r")
+
+    sent = fetch / upload["path"]
+    # An uploaded folder would leave out its hidden files, so one packed file goes.
+    assert sent.is_file(), upload["path"]
+    judge = tmp_path / "judge"
+    received = judge / download["path"]
+    received.mkdir(parents=True)
+    shutil.copy(sent, received)
+    output = run_step("judge", "Judge them", judge, gh)
+
+    assert (received / "runs/7/tree/.mutation-survivors.yml").is_file()
+    assert output == "sentence=" + ALL_PASS
